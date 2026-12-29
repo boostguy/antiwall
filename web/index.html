@@ -168,6 +168,13 @@ th {
   letter-spacing: 0.03em;
   white-space: nowrap;
 }
+tfoot th {
+  border-top: 1px solid var(--border);
+  border-bottom: none;
+}
+section[id] {
+  scroll-margin-top: 12px;
+}
 tbody tr:hover td {
   background: rgba(177, 186, 196, 0.04);
 }
@@ -330,6 +337,7 @@ button.danger:hover {
     </div>
   </div>
   <nav class="nav">
+    <a href="#ips">IPs</a>
     <a href="/">Refresh</a>
     <a href="/logs">Logs ({{.LogCount}}/{{.LogMax}})</a>
   </nav>
@@ -446,54 +454,6 @@ button.danger:hover {
 </table>
 </div>
 
-<h2>Domains</h2>
-<div class="table-wrap">
-<table class="data-table">
-<thead>
-<tr><th>Domain</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
-</thead>
-<tbody>
-{{range .Stats.Domains}}
-<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
-{{else}}
-<tr><td class="empty" colspan="10">No data</td></tr>
-{{end}}
-</tbody>
-</table>
-</div>
-
-<h2>Policies</h2>
-<div class="table-wrap">
-<table class="data-table">
-<thead>
-<tr><th>Policy</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
-</thead>
-<tbody>
-{{range .Stats.Policies}}
-<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
-{{else}}
-<tr><td class="empty" colspan="10">No data</td></tr>
-{{end}}
-</tbody>
-</table>
-</div>
-
-<h2>IPs</h2>
-<div class="table-wrap">
-<table class="data-table">
-<thead>
-<tr><th>IP</th><th>Domain(s)</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
-</thead>
-<tbody>
-{{range .Stats.IPs}}
-<tr><td>{{.Name}}</td><td class="wrap">{{if .Domains}}{{join .Domains ", "}}{{else}}-{{end}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
-{{else}}
-<tr><td class="empty" colspan="11">No data</td></tr>
-{{end}}
-</tbody>
-</table>
-</div>
-
 {{if .Stats.Strategies}}
 <h2>Strategies</h2>
 <div class="table-wrap">
@@ -525,6 +485,66 @@ button.danger:hover {
 </table>
 </div>
 {{end}}
+
+<h2>Domains</h2>
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr><th>Domain</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+</thead>
+<tbody>
+{{range .Stats.Domains}}
+<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+{{else}}
+<tr><td class="empty" colspan="10">No data</td></tr>
+{{end}}
+</tbody>
+{{if .Stats.Domains}}
+<tfoot>
+<tr><th>Domain</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+</tfoot>
+{{end}}
+</table>
+</div>
+
+<h2>Policies</h2>
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr><th>Policy</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+</thead>
+<tbody>
+{{range .Stats.Policies}}
+<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+{{else}}
+<tr><td class="empty" colspan="10">No data</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+
+<section id="ips">
+<h2>IPs</h2>
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr><th>IP</th><th>Domain(s)</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+</thead>
+<tbody>
+{{range .Stats.IPs}}
+<tr><td>{{.Name}}</td><td class="wrap">{{if .Domains}}{{join .Domains ", "}}{{else}}-{{end}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+{{else}}
+<tr><td class="empty" colspan="11">No data</td></tr>
+{{end}}
+</tbody>
+{{if .Stats.IPs}}
+<tfoot>
+<tr><th>IP</th><th>Domain(s)</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+</tfoot>
+{{end}}
+</table>
+</div>
+</section>
 </div>
 </body>
 </html>

@@ -179,9 +179,15 @@ func TestWebStatsPlainHTML(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
+		`<a href="#ips">IPs</a>`,
+		`<section id="ips">`,
+		"<h2>Strategies</h2>",
+		"<h2>Upstreams</h2>",
 		"<h2>Domains</h2>",
 		"<h2>Policies</h2>",
 		"<h2>IPs</h2>",
+		"<tfoot>\n<tr><th>Domain</th>",
+		"<tfoot>\n<tr><th>IP</th><th>Domain(s)</th>",
 		"x.com",
 		"x-web",
 		"172.64.150.129",
@@ -192,6 +198,21 @@ func TestWebStatsPlainHTML(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("plain stats HTML missing %q\nbody:\n%s", want, body)
 		}
+	}
+
+	// Verify header nav order: #ips anchor appears to the left of Refresh.
+	ipsLinkIdx := strings.Index(body, `<a href="#ips">IPs</a>`)
+	refreshIdx := strings.Index(body, `<a href="/">Refresh</a>`)
+	if ipsLinkIdx < 0 || refreshIdx < 0 || ipsLinkIdx >= refreshIdx {
+		t.Errorf("expected #ips anchor before Refresh link (ips=%d, refresh=%d)", ipsLinkIdx, refreshIdx)
+	}
+
+	// Verify section order: Strategies and Upstreams appear above Domains.
+	stratIdx := strings.Index(body, "<h2>Strategies</h2>")
+	upIdx := strings.Index(body, "<h2>Upstreams</h2>")
+	domIdx := strings.Index(body, "<h2>Domains</h2>")
+	if stratIdx < 0 || upIdx < 0 || domIdx < 0 || stratIdx >= domIdx || upIdx >= domIdx {
+		t.Errorf("expected Strategies (%d) and Upstreams (%d) above Domains (%d)", stratIdx, upIdx, domIdx)
 	}
 }
 
