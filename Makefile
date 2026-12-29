@@ -24,10 +24,10 @@ GOPATH_BIN    = $(shell go env GOPATH)/bin
 JAVA_DIR      = $(shell if command -v javac >/dev/null 2>&1; then dirname "$$(command -v javac)"; elif [ -x "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/javac" ]; then echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin"; elif [ -x "/Applications/Android Studio.app/Contents/jre/Contents/Home/bin/javac" ]; then echo "/Applications/Android Studio.app/Contents/jre/Contents/Home/bin"; fi)
 APK_PATH      = $(GOPATH_BIN)$(if $(JAVA_DIR),:$(JAVA_DIR)):$(PATH)
 
-ANDROID_KEYSTORE      ?= $(or $(ANDROID_DEBUG_KEYSTORE),$(HOME)/.android/debug.keystore)
-ANDROID_KEYSTORE_PASS ?= android
-ANDROID_KEY_ALIAS     ?= androiddebugkey
-ANDROID_KEY_PASS      ?= $(ANDROID_KEYSTORE_PASS)
+ANDROID_KEYSTORE      := $(if $(ANDROID_KEYSTORE),$(ANDROID_KEYSTORE),$(if $(ANDROID_DEBUG_KEYSTORE),$(ANDROID_DEBUG_KEYSTORE),$(HOME)/.android/debug.keystore))
+ANDROID_KEYSTORE_PASS := $(if $(ANDROID_KEYSTORE_PASS),$(ANDROID_KEYSTORE_PASS),android)
+ANDROID_KEY_ALIAS     := $(if $(ANDROID_KEY_ALIAS),$(ANDROID_KEY_ALIAS),androiddebugkey)
+ANDROID_KEY_PASS      := $(if $(ANDROID_KEY_PASS),$(ANDROID_KEY_PASS),$(ANDROID_KEYSTORE_PASS))
 
 GO_APP_SRCS := $(filter-out %_test.go,$(wildcard *.go mobile/*.go)) $(wildcard web/*.html) go.mod go.sum
 JAVA_SRCS   := $(wildcard app/src/v/antiwall/*.java)
@@ -107,7 +107,7 @@ $(AAR): $(GO_APP_SRCS)
 	@echo "==> Binding Go mobile library ($(AAR))"
 	@mkdir -p $(dir $(AAR))
 	@PATH="$(APK_PATH)" ANDROID_HOME="$(ANDROID_SDK)" ANDROID_SDK_ROOT="$(ANDROID_SDK)" \
-		gomobile bind -target=android -androidapi $(MIN_SDK) \
+		gomobile bind -target=android -androidapi $(MIN_SDK) -trimpath \
 		-ldflags="-s -w -checklinkname=0" \
 		-o $(AAR) ./mobile
 

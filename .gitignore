@@ -11,3 +11,5 @@ app/build/
 app/libs/
 app/antiwall.apk
 app/antiwall.apk.idsig
+*.keystore
+*.jks
