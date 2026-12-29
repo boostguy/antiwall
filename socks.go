@@ -276,6 +276,15 @@ func (s *SOCKSServer) UpstreamLabel() string {
 	return s.currentUpstream().String()
 }
 
+// UpstreamSpec returns the raw upstream proxy URI (including credentials, if
+// configured) for owner-only (0600) state persistence, or "" when disabled.
+func (s *SOCKSServer) UpstreamSpec() string {
+	if up := s.currentUpstream(); up != nil {
+		return up.Raw
+	}
+	return ""
+}
+
 // UpstreamEnabled reports whether a Shadowsocks/fallback upstream is active.
 func (s *SOCKSServer) UpstreamEnabled() bool {
 	return s.currentUpstream() != nil

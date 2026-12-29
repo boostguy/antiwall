@@ -18,20 +18,31 @@ const (
 	stateVersion     = 1
 )
 
-type stateFile struct {
-	Version   int        `json:"version"`
-	UpdatedAt time.Time  `json:"updated_at,omitempty"`
-	Cache     *cacheData `json:"cache"`
-	Stats     *statsData `json:"stats"`
+// AppSettings holds persistent runtime settings stored in the owner-only (0600)
+// state.json file alongside the IP cache and statistics.
+type AppSettings struct {
+	Policy string `json:"policy,omitempty"`
+	SS     string `json:"ss,omitempty"`
+	Addr   string `json:"addr,omitempty"`
 }
 
-// StateStore persists both the IP reachability cache and cumulative statistics
-// in a single owner-readable (0600), atomically written JSON file.
+type stateFile struct {
+	Version   int          `json:"version"`
+	UpdatedAt time.Time    `json:"updated_at,omitempty"`
+	Settings  *AppSettings `json:"settings,omitempty"`
+	Cache     *cacheData   `json:"cache"`
+	Stats     *statsData   `json:"stats"`
+}
+
+// StateStore persists settings, the IP reachability cache, and cumulative
+// statistics in a single owner-readable (0600), atomically written JSON file.
 type StateStore struct {
-	path   string
-	saveMu sync.Mutex
-	cache  *IPCache
-	stats  *Stats
+	path       string
+	saveMu     sync.Mutex
+	settingsMu sync.RWMutex
+	settings   AppSettings
+	cache      *IPCache
+	stats      *Stats
 }
 
 // OpenState loads a unified state file at path, returning a fresh empty store
@@ -61,6 +72,9 @@ func OpenState(path string) (*StateStore, error) {
 	var sf stateFile
 	if err := json.Unmarshal(b, &sf); err != nil {
 		return nil, fmt.Errorf("parse state %s: %w", path, err)
+	}
+	if sf.Settings != nil {
+		st.settings = *sf.Settings
 	}
 	if sf.Cache != nil {
 		st.cache.loadData(sf.Cache)
@@ -95,8 +109,28 @@ func (s *StateStore) Stats() *Stats {
 	return s.stats
 }
 
-// Save atomically writes both the IP cache and statistics to the unified state
-// file with owner-only (0600) permissions.
+// Settings returns a copy of the persisted runtime settings.
+func (s *StateStore) Settings() AppSettings {
+	if s == nil {
+		return AppSettings{}
+	}
+	s.settingsMu.RLock()
+	defer s.settingsMu.RUnlock()
+	return s.settings
+}
+
+// SetSettings updates the in-memory runtime settings. Call Save to flush to disk.
+func (s *StateStore) SetSettings(cfg AppSettings) {
+	if s == nil {
+		return
+	}
+	s.settingsMu.Lock()
+	s.settings = cfg
+	s.settingsMu.Unlock()
+}
+
+// Save atomically writes settings, the IP cache, and statistics to the unified
+// state file with owner-only (0600) permissions.
 func (s *StateStore) Save() error {
 	if s == nil {
 		return nil
@@ -107,9 +141,15 @@ func (s *StateStore) Save() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 
+	var settingsPtr *AppSettings
+	cur := s.Settings()
+	if cur.Policy != "" || cur.SS != "" || cur.Addr != "" {
+		settingsPtr = &cur
+	}
 	sf := stateFile{
 		Version:   stateVersion,
 		UpdatedAt: time.Now(),
+		Settings:  settingsPtr,
 		Cache:     s.cache.cloneData(),
 		Stats:     s.stats.cloneData(),
 	}

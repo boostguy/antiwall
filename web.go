@@ -22,6 +22,7 @@ var webTemplatesFS embed.FS
 type WebConfig struct {
 	Addr       string
 	Proxy      *SOCKSServer
+	State      *StateStore
 	Resolver   *ResolverCache
 	Stats      *Stats
 	Logs       *MemLog
@@ -277,6 +278,7 @@ func (w *WebServer) updatePolicy(rw http.ResponseWriter, r *http.Request) {
 		redirectMsg(rw, "error", err.Error())
 		return
 	}
+	w.persistSettings(p)
 	redirectMsg(rw, "msg", fmt.Sprintf("policy switched to %s (applied immediately)", mode))
 }
 
@@ -301,6 +303,7 @@ func (w *WebServer) updateSS(rw http.ResponseWriter, r *http.Request) {
 			redirectMsg(rw, "error", err.Error())
 			return
 		}
+		w.persistSettings(p)
 		redirectMsg(rw, "msg", "Shadowsocks fallback stopped (direct mode)")
 		return
 	}
@@ -308,6 +311,7 @@ func (w *WebServer) updateSS(rw http.ResponseWriter, r *http.Request) {
 		redirectMsg(rw, "error", "invalid ss link: "+err.Error())
 		return
 	}
+	w.persistSettings(p)
 	redirectMsg(rw, "msg", "Shadowsocks fallback active: "+p.UpstreamLabel())
 }
 
@@ -334,12 +338,25 @@ func (w *WebServer) updateListen(rw http.ResponseWriter, r *http.Request) {
 		redirectMsg(rw, "error", "listen address: "+err.Error())
 		return
 	}
+	w.persistSettings(p)
 	actual := p.ListenAddr()
 	msg := fmt.Sprintf("listen address switched to %s (applied immediately)", actual)
 	if lan := LANProxyAddrs(actual); len(lan) > 0 {
 		msg += " · Wi-Fi proxy: " + strings.Join(lan, ", ")
 	}
 	redirectMsg(rw, "msg", msg)
+}
+
+func (w *WebServer) persistSettings(p *SOCKSServer) {
+	if w.cfg.State == nil || p == nil {
+		return
+	}
+	w.cfg.State.SetSettings(AppSettings{
+		Policy: string(p.PolicyMode()),
+		SS:     p.UpstreamSpec(),
+		Addr:   p.ListenAddr(),
+	})
+	_ = w.cfg.State.Save()
 }
 
 func (w *WebServer) activeLocalSOCKSAddr() string {

@@ -38,18 +38,10 @@ func main() {
 		return
 	}
 
-	policyMode, err := aaw.ParsePolicyMode(*policyFlag)
-	if err != nil {
-		showFatalError(fmt.Sprintf("policy: %v", err))
-		os.Exit(1)
-	}
-
-	upstreamSpec := strings.TrimSpace(*ssFlag)
-	upstream, err := aaw.ParseUpstreamProxy(upstreamSpec)
-	if err != nil {
-		showFatalError(fmt.Sprintf("ss: %v", err))
-		os.Exit(1)
-	}
+	explicit := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
 
 	resolvedStateFile := resolveStatePath(*stateFile)
 	state, err := aaw.OpenState(resolvedStateFile)
@@ -59,6 +51,14 @@ func main() {
 	}
 	aaw.SetStats(state.Stats())
 	defer func() { _ = state.Save() }()
+
+	policyMode, upstreamSpec, upstream, listenAddr, err := resolveStartupSettings(
+		state.Settings(), explicit, *policyFlag, *ssFlag, *addr,
+	)
+	if err != nil {
+		showFatalError(err.Error())
+		os.Exit(1)
+	}
 
 	focus := aaw.DefaultFocusDomains()
 
@@ -79,7 +79,7 @@ func main() {
 
 	memLog := aaw.NewMemLog(*logLines, os.Stderr)
 
-	host, port, err := aaw.SplitHostPortDefault(*addr, 1080)
+	host, port, err := aaw.SplitHostPortDefault(listenAddr, 1080)
 	if err != nil {
 		showFatalError(fmt.Sprintf("addr: %v", err))
 		os.Exit(1)
@@ -88,13 +88,14 @@ func main() {
 	// Bind the listener before touching OS proxy settings or creating the tray
 	// icon so a duplicate launch or busy port fails cleanly without clobbering
 	// an active proxy configuration.
-	ln, err := net.Listen("tcp", *addr)
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		showFatalError(fmt.Sprintf("listen %s: %v", *addr, err))
+		showFatalError(fmt.Sprintf("listen %s: %v", listenAddr, err))
 		os.Exit(1)
 	}
 
 	webSrv := aaw.NewWebServer(aaw.WebConfig{
+		State:      state,
 		Resolver:   rc,
 		Stats:      state.Stats(),
 		Logs:       memLog,
@@ -108,7 +109,7 @@ func main() {
 		SOCKSPort:  port,
 	})
 
-	localAddr := aaw.LocalDialAddr(*addr)
+	localAddr := aaw.LocalDialAddr(listenAddr)
 	proxyUpdated := false
 	if *updateFlag {
 		if err := aaw.SetWiFiHTTPProxyForAddr(localAddr, true); err != nil {
@@ -120,15 +121,15 @@ func main() {
 	}
 
 	fmt.Printf("antiwall %s listening on %s (policy=%s, fallback=%s, log=%d lines, state=%s)\n",
-		version, *addr, policyMode, upstream.String(), *logLines, resolvedStateFile)
-	if lan := aaw.LANProxyAddrs(*addr); len(lan) > 0 {
+		version, listenAddr, policyMode, upstream.String(), *logLines, resolvedStateFile)
+	if lan := aaw.LANProxyAddrs(listenAddr); len(lan) > 0 {
 		fmt.Printf("Wi-Fi / LAN proxy: %s\n", strings.Join(lan, ", "))
 	}
 	fmt.Printf("web UI: http://%s/ (stats & test) | http://%s/logs\n",
 		localAddr, localAddr)
 
 	srv := aaw.NewSOCKSServer(aaw.SOCKSConfig{
-		Addr:           *addr,
+		Addr:           listenAddr,
 		Resolver:       rc,
 		Seeds:          aaw.DefaultGoogleSeeds,
 		FocusDomains:   focus,
@@ -145,6 +146,16 @@ func main() {
 	})
 	webSrv.SetProxy(srv)
 
+	persistLiveSettings := func() {
+		state.SetSettings(aaw.AppSettings{
+			Policy: string(srv.PolicyMode()),
+			SS:     srv.UpstreamSpec(),
+			Addr:   srv.ListenAddr(),
+		})
+		_ = state.Save()
+	}
+	persistLiveSettings()
+
 	var shuttingDown atomic.Bool
 	var cleanupOnce sync.Once
 	triggerShutdown := func() {
@@ -153,7 +164,7 @@ func main() {
 			if proxyUpdated {
 				_ = aaw.SetWiFiHTTPProxyForAddr(localAddr, false)
 			}
-			_ = state.Save()
+			persistLiveSettings()
 			_ = srv.Close()
 		})
 	}
@@ -180,6 +191,52 @@ func main() {
 		showFatalError(fmt.Sprintf("proxy: %v", err))
 		os.Exit(1)
 	}
+}
+
+// resolveStartupSettings merges saved settings from state.json with CLI flags.
+// Any explicitly supplied CLI flag takes precedence; omitted flags fall back to
+// persisted settings from state.json (ignoring corrupt saved entries safely).
+func resolveStartupSettings(
+	saved aaw.AppSettings,
+	explicit map[string]bool,
+	policyFlag, ssFlag, addrFlag string,
+) (aaw.PolicyMode, string, *aaw.UpstreamProxy, string, error) {
+	policyStr := policyFlag
+	if !explicit["policy"] && strings.TrimSpace(saved.Policy) != "" {
+		policyStr = saved.Policy
+	}
+	policyMode, err := aaw.ParsePolicyMode(policyStr)
+	if err != nil {
+		if explicit["policy"] {
+			return "", "", nil, "", fmt.Errorf("policy: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "ignoring invalid saved policy %q: %v\n", saved.Policy, err)
+		policyMode, err = aaw.ParsePolicyMode(policyFlag)
+		if err != nil {
+			return "", "", nil, "", fmt.Errorf("policy: %w", err)
+		}
+	}
+
+	upstreamSpec := strings.TrimSpace(ssFlag)
+	if !explicit["ss"] && strings.TrimSpace(saved.SS) != "" {
+		upstreamSpec = strings.TrimSpace(saved.SS)
+	}
+	upstream, err := aaw.ParseUpstreamProxy(upstreamSpec)
+	if err != nil {
+		if explicit["ss"] {
+			return "", "", nil, "", fmt.Errorf("ss: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "ignoring invalid saved ss link: %v\n", err)
+		upstreamSpec = ""
+		upstream = nil
+	}
+
+	listenAddr := strings.TrimSpace(addrFlag)
+	if !explicit["addr"] && strings.TrimSpace(saved.Addr) != "" {
+		listenAddr = strings.TrimSpace(saved.Addr)
+	}
+
+	return policyMode, upstreamSpec, upstream, listenAddr, nil
 }
 
 // resolveStatePath resolves the default relative state.json path cleanly when
