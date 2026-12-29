@@ -65,7 +65,10 @@ var defaultForcedFallbackDomains = []string{
 	"labs.google",
 	"jules.google.com",
 	"copilot.github.com",
-	"api.githubcopilot.com",
+	"githubcopilot.com",
+	"copilot-proxy.githubusercontent.com",
+	"githubnext.com",
+	"webpubsub.azure.com",
 	"cursor.sh",
 	"cursor.com",
 	"perplexity.ai",
@@ -264,12 +267,12 @@ func IsGitHubWebDomain(domain string) bool {
 // verified edges lets antiwall immediately fail over to a fast healthy edge.
 var githubWebSeeds = []string{
 	"20.205.243.166", // Singapore (Southeast Asia)
-	"20.247.166.64",  // Southeast Asia
 	"20.6.7.17",      // Asia
+	"20.247.166.64",  // Southeast Asia
+	"57.155.223.240", // Asia
 	"20.27.177.113",  // Japan East
 	"20.200.245.247", // Asia
 	"4.237.22.38",    // Australia East
-	"57.155.223.240", // Asia
 	"140.82.112.3",   // US East
 	"140.82.114.4",   // US West
 	"140.82.121.3",   // EU

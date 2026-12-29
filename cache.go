@@ -326,6 +326,35 @@ func (c *IPCache) Mark(domain, ip string, status IPStatus, latency time.Duration
 	rec.IPs = append(rec.IPs, r)
 }
 
+// PenalizeLatency raises the recorded latency of a currently reachable IP to
+// at least minLatency without extending its CheckedAt timestamp. Used when a
+// hedged backup IP wins a race against a slow/stalled primary IP so the faster
+// IP sorts first on subsequent connections.
+func (c *IPCache) PenalizeLatency(domain, ip string, minLatency time.Duration) {
+	if c == nil || domain == "" || ip == "" || minLatency <= 0 {
+		return
+	}
+	ms := minLatency.Milliseconds()
+	if ms <= 0 {
+		ms = 1
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec := c.Domains[domain]
+	if rec == nil {
+		return
+	}
+	for i := range rec.IPs {
+		if rec.IPs[i].IP != ip {
+			continue
+		}
+		if rec.IPs[i].Status == IPReachable && rec.IPs[i].LatencyMs < ms {
+			rec.IPs[i].LatencyMs = ms
+		}
+		return
+	}
+}
+
 // Record returns a copy of the cached record for domain.
 func (c *IPCache) Record(domain string) *DomainRecord {
 	c.mu.Lock()

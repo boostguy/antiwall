@@ -718,6 +718,9 @@ func ResolveFocusCandidates(domain string, servers []string, timeout time.Durati
 	if IsGoogleEdgeDomain(domain) {
 		return filterGoogleEdges(ips)
 	}
+	if IsGitHubWebDomain(domain) {
+		return appendUnique(ips, githubWebSeeds...)
+	}
 	if !IsXDomain(domain) {
 		return ips
 	}

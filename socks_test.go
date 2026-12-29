@@ -17,9 +17,19 @@ func TestLogOutcomeFormat(t *testing.T) {
 	s.logOutcomeMode(ModeBreak, "x.com", relayPolicyFor("x.com"), "162.159.140.229", 50*time.Millisecond, true,
 		"tls-frag-sni via 162.159.140.229:443")
 
-	want := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} socks: x\.com x-web reached, done \(tls-frag-sni via 162\.159\.140\.229:443\)\n$`)
+	want := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} socks: x\.com x-web reached, done \(tls-frag-sni via 162\.159\.140\.229:443, 50ms\)\n$`)
 	if !want.MatchString(buf.String()) {
 		t.Fatalf("log line = %q", buf.String())
+	}
+
+	if got := formatLogDuration(0); got != "" {
+		t.Fatalf("formatLogDuration(0) = %q, want empty", got)
+	}
+	if got := formatLogDuration(200 * time.Microsecond); got != "<1ms" {
+		t.Fatalf("formatLogDuration(200us) = %q, want <1ms", got)
+	}
+	if got := formatLogDuration(137 * time.Millisecond); got != "137ms" {
+		t.Fatalf("formatLogDuration(137ms) = %q, want 137ms", got)
 	}
 }
 
@@ -59,6 +69,13 @@ func TestParsePolicyModeAndForcedFallback(t *testing.T) {
 		"antigravity.google",
 		"aiplatform.googleapis.com",
 		"oauth2.googleapis.com",
+		"copilot.github.com",
+		"api.githubcopilot.com",
+		"api.individual.githubcopilot.com",
+		"exp.individual.githubcopilot.com",
+		"copilot-proxy.githubusercontent.com",
+		"copilot-workspace.githubnext.com",
+		"production-copilot-host.eastus.webpubsub.azure.com",
 	} {
 		if !sWork.isForcedFallback(host) {
 			t.Fatalf("PolicyWork should force fallback for %s", host)
@@ -402,5 +419,89 @@ func TestGitHubWebSeedsSkipBlockedEdge(t *testing.T) {
 		if ip == "57.155.223.240" {
 			t.Fatalf("freshly blocked IP 57.155.223.240 must be excluded from candidates: %v", ips)
 		}
+	}
+}
+
+func TestRaceTLSHedgedIPFailoverAndPenalize(t *testing.T) {
+	// Fast server on 127.0.0.1.
+	fastLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fastLn.Close()
+	port := fastLn.Addr().(*net.TCPAddr).Port
+
+	var fastAccepts atomic.Int32
+	go func() {
+		for {
+			c, err := fastLn.Accept()
+			if err != nil {
+				return
+			}
+			fastAccepts.Add(1)
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				if _, err := c.Read(buf); err == nil {
+					_, _ = c.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x02, 0x02, 0x00})
+				}
+			}(c)
+		}
+	}()
+
+	// Slow/stalled server on ::1 or a second loopback? To avoid IPv6 dependency,
+	// test hedging using an unreachable blackhole TEST-NET IP (192.0.2.1) as
+	// ips[0] (stalls in TCP SYN) and fast 127.0.0.1 as ips[1].
+	rc, err := OpenResolverCache(CacheConfig{
+		CacheFile: filepath.Join(t.TempDir(), "ipcache.json"),
+		TTL:       10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rc.Cache().SetResolved("hedge.example", []string{"192.0.2.1", "127.0.0.1"}, now)
+	rc.Cache().Mark("hedge.example", "192.0.2.1", IPReachable, 80*time.Millisecond, "", now)
+	rc.Cache().Mark("hedge.example", "127.0.0.1", IPReachable, 120*time.Millisecond, "", now)
+
+	s := NewSOCKSServer(SOCKSConfig{
+		Resolver:       rc,
+		DialTimeout:    2 * time.Second,
+		TLSRaceTimeout: 2 * time.Second,
+		CacheTTL:       10 * time.Minute,
+		Quiet:          true,
+	})
+	rec := buildTestClientHelloRecord("hedge.example")
+
+	// 1. Stalled ips[0] (192.0.2.1) must hedge to ips[1] (127.0.0.1) around 250ms
+	// instead of waiting 2s, and demote 192.0.2.1 so 127.0.0.1 sorts first next.
+	start := time.Now()
+	conn, first, strat, err := s.raceTLS("hedge.example", []string{"192.0.2.1", "127.0.0.1"}, port, [][]byte{rec}, "hedge.example", "foreign-frag", []TLSStrategy{TLSVer0304})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("hedged raceTLS failed: %v", err)
+	}
+	_ = conn.Close()
+	if len(first) == 0 || strat != TLSVer0304 {
+		t.Fatalf("got strat=%q len(first)=%d, want %q", strat, len(first), TLSVer0304)
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("hedged raceTLS took %v, expected failover near 250ms", elapsed)
+	}
+
+	cands := rc.Cache().Record("hedge.example").Candidates(10*time.Minute, 60*time.Second, time.Now())
+	if len(cands) == 0 || cands[0] != "127.0.0.1" {
+		t.Fatalf("after hedged win, Candidates = %v, want 127.0.0.1 first", cands)
+	}
+
+	// 2. When ips[0] is fast (127.0.0.1), ips[1] must NOT be dialed.
+	before := fastAccepts.Load()
+	conn2, _, _, err := s.raceTLS("hedge.example", []string{"127.0.0.1", "192.0.2.1"}, port, [][]byte{rec}, "hedge.example", "foreign-frag", []TLSStrategy{TLSVer0304})
+	if err != nil {
+		t.Fatalf("fast primary raceTLS failed: %v", err)
+	}
+	_ = conn2.Close()
+	if got := fastAccepts.Load() - before; got != 1 {
+		t.Fatalf("fast primary opened %d connections, want 1", got)
 	}
 }

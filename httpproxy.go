@@ -178,7 +178,7 @@ func (s *SOCKSServer) httpConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 	upName := s.upstreamForMode(mode)
 	s.recordVisitMode(mode, host, polName, upName, ip, true, lat, "")
 	if !s.cfg.Quiet {
-		s.log.Printf("http CONNECT %s:%d (%s/%s via %s)", host, port, mode, upName, ip)
+		s.log.Printf("http CONNECT %s:%d (%s/%s via %s)", host, port, mode, upName, formatViaCost(ip, lat))
 	}
 	upBytes, downBytes := relayBidirectional(c, br, up)
 	RecordTraffic(mode, host, polName, upName, ip, upBytes, downBytes)
@@ -322,7 +322,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 		return
 	}
 	if !s.cfg.Quiet {
-		s.log.Printf("http relay %s:%d (%s/%s via %s)", host, port, mode, upName, ip)
+		s.log.Printf("http relay %s:%d (%s/%s via %s)", host, port, mode, upName, formatViaCost(ip, lat))
 	}
 }
 
