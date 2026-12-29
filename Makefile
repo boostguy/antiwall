@@ -1,7 +1,10 @@
 .DEFAULT_GOAL := macos
-.PHONY: macos dmg win apk all test clean bump
+.PHONY: macos dmg win apk all test clean release
 
-BASE_VERSION ?= 1.0
+GIT_VERSION  := $(shell git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --dirty 2>/dev/null)
+VERSION      ?= $(or $(patsubst v%,%,$(GIT_VERSION)),0.0.0-dev)
+VER_CLEAN    := $(patsubst v%,%,$(VERSION))
+VERSION_CODE ?= $(shell printf '%s' '$(VER_CLEAN)' | awk -F'[.-]' '{ c = $$1*1000000 + $$2*1000 + $$3; v = c > 0 ? c : 1; print v }')
 MAC_ARCH     ?= $(shell go env GOARCH)
 MAC_DMG      := antiwall.dmg
 MAC_ICON_SRC := app/macos/icon.png
@@ -35,28 +38,16 @@ GO_APP_SRCS := $(filter-out %_test.go,$(wildcard *.go mobile/*.go)) $(wildcard w
 JAVA_SRCS   := $(wildcard app/src/v/antiwall/*.java)
 RES_SRCS    := $(shell find app/res -type f 2>/dev/null)
 
-# Increment BUILD_NUMBER once per build invocation unless BUILD_NUM is passed explicitly.
-bump:
-	@if [ -z "$(BUILD_NUM)" ]; then \
-		n=$$(tr -d '[:space:]' < BUILD_NUMBER 2>/dev/null || echo 0); \
-		n=$$((n + 1)); \
-		printf '%s\n' "$$n" > BUILD_NUMBER; \
-		echo "==> Build version: $(BASE_VERSION).$$n"; \
-	else \
-		echo "==> Build version: $(BASE_VERSION).$(BUILD_NUM)"; \
-	fi
-
-macos: bump
-	@num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
-	ver="$(BASE_VERSION).$$num"; \
-	GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath \
-		-ldflags="$(LDFLAGS) -X main.version=$$ver" \
+macos:
+	@echo "==> Building antiwall (v$(VER_CLEAN))"
+	@GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath \
+		-ldflags="$(LDFLAGS) -X main.version=$(VER_CLEAN)" \
 		-o antiwall ./cmd
 
 dmg: macos
 	@set -e; \
-	num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
-	ver="$(BASE_VERSION).$$num"; \
+	ver="$(VER_CLEAN)"; \
+	code="$(VERSION_CODE)"; \
 	echo "==> Packaging $(MAC_DMG) (v$$ver, $(MAC_ARCH))"; \
 	dmg_root="$(APP_OUT)/dmg"; \
 	stage="$$dmg_root/stage"; \
@@ -82,7 +73,7 @@ dmg: macos
 		'  <key>CFBundleName</key><string>antiwall</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
 		'  <key>CFBundleShortVersionString</key><string>'"$$ver"'</string>' \
-		'  <key>CFBundleVersion</key><string>'"$$num"'</string>' \
+		'  <key>CFBundleVersion</key><string>'"$$code"'</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
 		'  <key>LSUIElement</key><true/>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
@@ -93,11 +84,10 @@ dmg: macos
 	hdiutil create -quiet -volname "antiwall $$ver" -srcfolder "$$stage" -ov -format UDZO "$(MAC_DMG)"; \
 	echo "==> Done: $(MAC_DMG) ($$(du -h "$(MAC_DMG)" | awk '{print $$1}')) v$$ver"
 
-win: bump
-	@num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
-	ver="$(BASE_VERSION).$$num"; \
-	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) go build -trimpath \
-		-ldflags="$(LDFLAGS) -H=windowsgui -X main.version=$$ver" \
+win:
+	@echo "==> Building antiwall.exe (v$(VER_CLEAN))"
+	@CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) go build -trimpath \
+		-ldflags="$(LDFLAGS) -H=windowsgui -X main.version=$(VER_CLEAN)" \
 		-o antiwall.exe ./cmd
 
 # Incremental Android APK pipeline:
@@ -138,11 +128,11 @@ $(APP_OUT)/res.zip: $(RES_SRCS)
 	@rm -f $@
 	@"$(BT)/aapt2" compile --dir app/res -o $@
 
-apk: bump $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xml
+apk: $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xml
 	@set -e; \
-	num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
-	ver="$(BASE_VERSION).$$num"; \
-	echo "==> Packaging & signing $(APK) (v$$ver, code $$num)"; \
+	ver="$(VER_CLEAN)"; \
+	code="$(VERSION_CODE)"; \
+	echo "==> Packaging & signing $(APK) (v$$ver, code $$code)"; \
 	mkdir -p $(APP_OUT); \
 	rm -f $(APP_OUT)/base.apk $(APP_OUT)/aligned.apk; \
 	"$(BT)/aapt2" link \
@@ -151,7 +141,7 @@ apk: bump $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xm
 		--manifest app/AndroidManifest.xml \
 		--min-sdk-version $(MIN_SDK) \
 		--target-sdk-version $(TARGET_SDK) \
-		--version-code "$$num" \
+		--version-code "$$code" \
 		--version-name "$$ver" \
 		$(APP_OUT)/res.zip; \
 	(cd $(APP_OUT)/stage && zip -q -0 -X ../base.apk classes*.dex && zip -q -9 -r -X ../base.apk lib); \
@@ -174,6 +164,28 @@ apk: bump $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xm
 		--out $(APK) $(APP_OUT)/aligned.apk; \
 	PATH="$(APK_PATH)" "$(BT)/apksigner" verify --print-certs $(APK) >/dev/null; \
 	echo "==> Done: $(APK) ($$(du -h $(APK) | awk '{print $$1}')) v$$ver"
+
+# Tag HEAD and push the tag to trigger a GitHub Release (override with TAG=v1.1.0).
+release:
+	@set -e; \
+	if ! git diff --quiet || ! git diff --cached --quiet; then \
+		echo "Error: working tree has uncommitted changes; commit them first." >&2; \
+		exit 1; \
+	fi; \
+	git fetch --tags origin; \
+	tag="$(TAG)"; \
+	if [ -z "$$tag" ]; then \
+		last=$$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1); \
+		if [ -z "$$last" ]; then \
+			tag="v1.0.1"; \
+		else \
+			tag=$$(printf '%s' "$$last" | awk -F'[v.]' '{ printf "v%d.%d.%d", $$2, $$3, $$4+1 }'); \
+		fi; \
+	fi; \
+	case "$$tag" in v*) ;; *) tag="v$$tag" ;; esac; \
+	echo "==> Tagging and pushing $$tag"; \
+	git tag "$$tag"; \
+	git push origin HEAD "$$tag"
 
 all: macos win apk
 

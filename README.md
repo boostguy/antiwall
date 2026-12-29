@@ -114,7 +114,7 @@ Every push to `master` automatically builds and publishes signed releases on **[
 | `-addr` | `127.0.0.1:1080` | Shared listen address for HTTP, HTTPS, SOCKS5, and Web UI (`/` and `/logs`). |
 | `-state` | `state.json` | Unified `0600` state file persisting verified IP cache and traffic/latency statistics. |
 | `-log` | `500` | Maximum log lines buffered in memory for `/logs` (`0` disables buffering). |
-| `-version` | `false` | Print version (`antiwall 1.0.<N>`) and exit. |
+| `-version` | `false` | Print version (`antiwall <version>`) and exit. |
 
 ### Web UI (`http://127.0.0.1:1080/`)
 - **Stats & Telemetry**: Visits, success/failure counts, request/response bytes, and average latency grouped by **Mode** (`bypass`, `break`, `fallback`), **Domain**, **Policy**, **IP**, **Strategy**, and **Upstream**.
@@ -125,7 +125,7 @@ Every push to `master` automatically builds and publishes signed releases on **[
 
 ## Building from Source
 
-Each build automatically increments [`BUILD_NUMBER`](BUILD_NUMBER) (`1.0.<N>`) and embeds it into desktop binaries (`-version`) and Android `versionName` / `versionCode`.
+Versions are derived from git tags (`vMAJOR.MINOR.PATCH`, e.g. `v1.0.86`) and embedded into desktop binaries (`-version`) and Android `versionName` / `versionCode` (`MAJOR*1000000 + MINOR*1000 + PATCH`).
 
 ```bash
 # macOS CLI binary (default target) -> ./antiwall
@@ -141,14 +141,17 @@ make win
 # Requires Android SDK/NDK, JDK, and gomobile
 make apk
 
-# Build all targets sharing the same build number
+# Build all targets
 make all
+
+# Tag HEAD and push the tag to trigger a GitHub Release (or TAG=v1.1.0 make release)
+make release
 
 # Run full unit & anti-leak test suite with race detector
 make test
 ```
 
-> `make apk` is incremental: `gomobile bind` (`app/libs/antiwall.aar`) only runs when Go/HTML files change, and `javac`/`d8` only runs when Java sources or the AAR change. Pass `BUILD_NUM=29 make apk` to pin a specific version without modifying `BUILD_NUMBER`.
+> `make apk` is incremental: `gomobile bind` (`app/libs/antiwall.aar`) only runs when Go/HTML files change, and `javac`/`d8` only runs when Java sources or the AAR change. Pass `VERSION=1.0.99 make apk` to pin a specific version locally.
 
 ---
 
