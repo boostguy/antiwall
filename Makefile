@@ -9,8 +9,9 @@ WIN_ARCH     ?= amd64
 LDFLAGS      ?= -s -w
 
 # Android build configuration (evaluated lazily so macos/win/test don't need Android SDK)
-MIN_SDK      := 26
-TARGET_SDK   := 36
+MIN_SDK         := 26
+TARGET_SDK      := 36
+ANDROID_TARGETS ?= android/arm64
 AAR          := app/libs/antiwall.aar
 APP_OUT      := app/build
 APK          := app/antiwall.apk
@@ -107,7 +108,7 @@ $(AAR): $(GO_APP_SRCS)
 	@echo "==> Binding Go mobile library ($(AAR))"
 	@mkdir -p $(dir $(AAR))
 	@PATH="$(APK_PATH)" ANDROID_HOME="$(ANDROID_SDK)" ANDROID_SDK_ROOT="$(ANDROID_SDK)" \
-		gomobile bind -target=android -androidapi $(MIN_SDK) -trimpath \
+		gomobile bind -target=$(ANDROID_TARGETS) -androidapi $(MIN_SDK) -trimpath \
 		-ldflags="-s -w -checklinkname=0" \
 		-o $(AAR) ./mobile
 
@@ -152,7 +153,7 @@ apk: bump $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xm
 		--version-code "$$num" \
 		--version-name "$$ver" \
 		$(APP_OUT)/res.zip; \
-	(cd $(APP_OUT)/stage && zip -q -0 -X ../base.apk classes*.dex && zip -q -r -X ../base.apk lib); \
+	(cd $(APP_OUT)/stage && zip -q -0 -X ../base.apk classes*.dex && zip -q -9 -r -X ../base.apk lib); \
 	"$(BT)/zipalign" -f 4 $(APP_OUT)/base.apk $(APP_OUT)/aligned.apk; \
 	ks="$(ANDROID_KEYSTORE)"; \
 	if [ ! -f "$$ks" ]; then \
