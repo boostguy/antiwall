@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,7 +150,7 @@ type bypassIPEntry struct {
 
 var relayBufPool = sync.Pool{
 	New: func() any {
-		b := make([]byte, 64*1024)
+		b := make([]byte, 256*1024)
 		return &b
 	},
 }
@@ -340,6 +341,27 @@ func (c *trackedUpstreamConn) Close() error {
 		c.server.untrackUpstreamConn(c.Conn)
 	})
 	return c.Conn.Close()
+}
+
+func (c *trackedUpstreamConn) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := c.Conn.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return copyWithPool(c.Conn, r)
+}
+
+func (c *trackedUpstreamConn) WriteTo(w io.Writer) (int64, error) {
+	if wt, ok := c.Conn.(io.WriterTo); ok {
+		return wt.WriteTo(w)
+	}
+	return copyWithPool(w, c.Conn)
+}
+
+func (c *trackedUpstreamConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func (s *SOCKSServer) dialUpstream(up *UpstreamProxy, addr string) (net.Conn, error) {
@@ -644,6 +666,7 @@ func (s *SOCKSServer) serve(ln net.Listener) error {
 			}
 			return err
 		}
+		setTCPNoDelay(c)
 		go s.handle(c)
 	}
 }
@@ -1195,9 +1218,10 @@ func (s *SOCKSServer) dialIPs(host string, ips []string, port int) (net.Conn, er
 			continue
 		}
 		start := time.Now()
-		d := net.Dialer{Timeout: s.cfg.DialTimeout}
+		d := net.Dialer{Timeout: s.cfg.DialTimeout, KeepAlive: 30 * time.Second}
 		c, err := d.Dial("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
 		if err == nil {
+			setTCPNoDelay(c)
 			s.mark(host, ip, IPReachable, time.Since(start), "")
 			return c, nil
 		}
@@ -1424,7 +1448,7 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 				results <- res
 			}()
 
-			d := net.Dialer{Timeout: dialTimeout}
+			d := net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 			conn, err := d.Dial("tcp", net.JoinHostPort(cd.ip, strconv.Itoa(port)))
 			if err != nil {
 				res.dialErr = true
@@ -1850,6 +1874,39 @@ func tlsFlightSNI(records [][]byte) string {
 	return clientHelloSNI(hs)
 }
 
+type onlyWriter struct{ io.Writer }
+type onlyReader struct{ io.Reader }
+
+func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
+	bp := relayBufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(onlyWriter{dst}, onlyReader{src}, *bp)
+	relayBufPool.Put(bp)
+	return n, err
+}
+
+func relayCopy(dst io.Writer, src io.Reader) (int64, error) {
+	// On Linux, TCPConn.ReadFrom(TCPConn) uses zero-copy splice(2).
+	if runtime.GOOS == "linux" {
+		if _, dstTCP := dst.(*net.TCPConn); dstTCP {
+			if _, srcTCP := src.(*net.TCPConn); srcTCP {
+				return io.Copy(dst, src)
+			}
+		}
+	}
+	// Preserve fast streaming implementations (e.g. shadowsocks streamConn).
+	if wt, ok := src.(io.WriterTo); ok {
+		return wt.WriteTo(dst)
+	}
+	if rf, ok := dst.(io.ReaderFrom); ok {
+		if _, dstTCP := dst.(*net.TCPConn); !dstTCP {
+			return rf.ReadFrom(src)
+		}
+	}
+	// On macOS/Windows (where TCPConn.ReadFrom allocates 32KB per call) and
+	// wrapped connections, use our pooled 256KB buffer directly.
+	return copyWithPool(dst, src)
+}
+
 func relayBidirectional(client net.Conn, clientReader *bufio.Reader, upstream net.Conn) (upBytes, downBytes int64) {
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -1867,18 +1924,11 @@ func relayBidirectional(client net.Conn, clientReader *bufio.Reader, upstream ne
 				}
 			}
 		}
-		// Copy directly from raw client conn so Linux TCPConn.ReadFrom can use
-		// zero-copy splice(2) when both endpoints are *net.TCPConn, falling back
-		// to pooled 64KB buffers for wrapped connections.
-		bp := relayBufPool.Get().(*[]byte)
-		cn, _ := io.CopyBuffer(upstream, client, *bp)
-		relayBufPool.Put(bp)
+		cn, _ := relayCopy(upstream, client)
 		upBytes = n + cn
 		closeWrite(upstream)
 	}()
-	bp := relayBufPool.Get().(*[]byte)
-	downBytes, _ = io.CopyBuffer(client, upstream, *bp)
-	relayBufPool.Put(bp)
+	downBytes, _ = relayCopy(client, upstream)
 	closeWrite(client)
 	wg.Wait()
 	return upBytes, downBytes

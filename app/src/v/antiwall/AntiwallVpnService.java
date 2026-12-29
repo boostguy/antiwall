@@ -29,7 +29,7 @@ public class AntiwallVpnService extends VpnService {
     private static final String TAG = "antiwall";
     private static final String CHANNEL = "vpn";
     private static final int NOTIF_ID = 1;
-    private static final int MTU = 1500;
+    private static final int MTU = 8500;
     private static final String DEFAULT_LISTEN_ADDR = "127.0.0.1:1080";
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();

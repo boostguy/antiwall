@@ -157,7 +157,12 @@ func (p *UpstreamProxy) Dial(network, addr string, timeout time.Duration) (net.C
 }
 
 func (p *UpstreamProxy) dialProxy(timeout time.Duration) (net.Conn, error) {
-	return net.DialTimeout("tcp", p.addr, timeout)
+	d := net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	c, err := d.Dial("tcp", p.addr)
+	if err == nil {
+		setTCPNoDelay(c)
+	}
+	return c, err
 }
 
 // dialHTTPSTunnel establishes the proxy connection over TLS and then performs
@@ -236,6 +241,9 @@ func (p *UpstreamProxy) httpConnect(c net.Conn, addr string, timeout time.Durati
 	}
 	if code < 200 || code >= 300 {
 		return nil, fmt.Errorf("upstream proxy CONNECT %s: %s", addr, strings.TrimSpace(status))
+	}
+	if br.Buffered() == 0 {
+		return c, nil
 	}
 	return &bufferedConn{Conn: c, r: br}, nil
 }
@@ -422,7 +430,13 @@ type bufferedConn struct {
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) {
-	return c.r.Read(p)
+	if c.r != nil {
+		if c.r.Buffered() > 0 {
+			return c.r.Read(p)
+		}
+		c.r = nil
+	}
+	return c.Conn.Read(p)
 }
 
 func (c *bufferedConn) CloseWrite() error {

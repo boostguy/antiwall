@@ -2,6 +2,7 @@ package aaw
 
 import (
 	"bytes"
+	"io"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -503,5 +504,127 @@ func TestRaceTLSHedgedIPFailoverAndPenalize(t *testing.T) {
 	_ = conn2.Close()
 	if got := fastAccepts.Load() - before; got != 1 {
 		t.Fatalf("fast primary opened %d connections, want 1", got)
+	}
+}
+
+type fakeStreamConn struct {
+	net.Conn
+	writeToCalls    int
+	readFromCalls   int
+	closeWriteCalls int
+	payload         []byte
+}
+
+func (f *fakeStreamConn) WriteTo(w io.Writer) (int64, error) {
+	f.writeToCalls++
+	n, err := w.Write(f.payload)
+	return int64(n), err
+}
+
+func (f *fakeStreamConn) ReadFrom(r io.Reader) (int64, error) {
+	f.readFromCalls++
+	return io.Copy(io.Discard, r)
+}
+
+func (f *fakeStreamConn) CloseWrite() error {
+	f.closeWriteCalls++
+	return nil
+}
+
+func TestTrackedUpstreamConnForwardsStreamingInterfaces(t *testing.T) {
+	s := NewSOCKSServer(SOCKSConfig{Quiet: true})
+	inner := &fakeStreamConn{payload: bytes.Repeat([]byte("a"), 128*1024)}
+	tracked := &trackedUpstreamConn{Conn: inner, server: s}
+
+	var dst bytes.Buffer
+	n, err := relayCopy(&dst, tracked)
+	if err != nil {
+		t.Fatalf("relayCopy WriteTo: %v", err)
+	}
+	if n != int64(len(inner.payload)) || inner.writeToCalls != 1 {
+		t.Fatalf("n=%d writeToCalls=%d, want %d and 1", n, inner.writeToCalls, len(inner.payload))
+	}
+
+	n2, err := relayCopy(tracked, onlyReader{bytes.NewReader(inner.payload)})
+	if err != nil {
+		t.Fatalf("relayCopy ReadFrom: %v", err)
+	}
+	if n2 != int64(len(inner.payload)) || inner.readFromCalls != 1 {
+		t.Fatalf("n2=%d readFromCalls=%d, want %d and 1", n2, inner.readFromCalls, len(inner.payload))
+	}
+
+	closeWrite(tracked)
+	if inner.closeWriteCalls != 1 {
+		t.Fatalf("closeWriteCalls=%d, want 1", inner.closeWriteCalls)
+	}
+}
+
+func BenchmarkRelayTCP16MB(b *testing.B) {
+	const totalBytes = 16 * 1024 * 1024
+	chunk := bytes.Repeat([]byte("x"), 64*1024)
+
+	b.SetBytes(totalBytes)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ln1, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			b.Fatal(err)
+		}
+		ln2, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			ln1.Close()
+			b.Fatal(err)
+		}
+
+		// Origin sends 16MB then closes.
+		go func() {
+			c, err := ln2.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			for rem := totalBytes; rem > 0; {
+				n := len(chunk)
+				if rem < n {
+					n = rem
+				}
+				if _, err := c.Write(chunk[:n]); err != nil {
+					return
+				}
+				rem -= n
+			}
+		}()
+
+		// Proxy relays ln1 <-> ln2 using relayBidirectional.
+		relayDone := make(chan struct{})
+		go func() {
+			defer close(relayDone)
+			client, err := ln1.Accept()
+			if err != nil {
+				return
+			}
+			defer client.Close()
+			setTCPNoDelay(client)
+			up, err := net.Dial("tcp", ln2.Addr().String())
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			setTCPNoDelay(up)
+			relayBidirectional(client, nil, up)
+		}()
+
+		c, err := net.Dial("tcp", ln1.Addr().String())
+		if err != nil {
+			b.Fatal(err)
+		}
+		got, err := io.Copy(io.Discard, c)
+		c.Close()
+		<-relayDone
+		ln1.Close()
+		ln2.Close()
+		if err != nil || got != totalBytes {
+			b.Fatalf("got=%d err=%v, want %d", got, err, totalBytes)
+		}
 	}
 }

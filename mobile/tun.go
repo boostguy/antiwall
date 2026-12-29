@@ -13,6 +13,7 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
 	"github.com/xjasonlyu/tun2socks/v2/core/device/fdbased"
+	"github.com/xjasonlyu/tun2socks/v2/core/option"
 	M "github.com/xjasonlyu/tun2socks/v2/metadata"
 	"github.com/xjasonlyu/tun2socks/v2/proxy"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
@@ -49,6 +50,11 @@ func startTunBridge(tunFd int, mtu int, socksAddr string) (*tunBridge, error) {
 	stk, err := core.CreateStack(&core.Config{
 		LinkEndpoint:     dev,
 		TransportHandler: tun,
+		Options: []option.Option{
+			option.WithTCPCongestionControl("cubic"),
+			option.WithTCPSendBufferSize(1 << 20),
+			option.WithTCPReceiveBufferSize(1 << 20),
+		},
 	})
 	if err != nil {
 		tun.Close()

@@ -1,6 +1,7 @@
 package aaw
 
 import (
+	"bufio"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -126,20 +127,48 @@ func decodeBase64Flexible(s string) ([]byte, error) {
 	return nil, errors.New("malformed base64")
 }
 
+const ssReadBufSize = 128 * 1024
+
+// ssReadBufferedConn wraps a raw TCP connection with a large read buffer so
+// go-shadowsocks2's two small io.ReadFull calls per 16KB AEAD chunk (length +
+// payload) coalesce into large kernel reads instead of 128 syscalls per MB.
+// Writes bypass the buffer and flush immediately to the socket.
+type ssReadBufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *ssReadBufferedConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func (c *ssReadBufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 // dial establishes a Shadowsocks AEAD tunnel to targetAddr via go-shadowsocks2.
 func (cfg *shadowsocksConfig) dial(targetAddr string, timeout time.Duration) (net.Conn, error) {
 	tgt := sssocks.ParseAddr(targetAddr)
 	if tgt == nil {
 		return nil, fmt.Errorf("shadowsocks: invalid target address %q", targetAddr)
 	}
-	raw, err := net.DialTimeout("tcp", cfg.Addr, timeout)
+	d := net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 30 * time.Second,
+	}
+	raw, err := d.Dial("tcp", cfg.Addr)
 	if err != nil {
 		return nil, err
 	}
-	if tc, ok := raw.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
+	setTCPNoDelay(raw)
+	buffered := &ssReadBufferedConn{
+		Conn: raw,
+		r:    bufio.NewReaderSize(raw, ssReadBufSize),
 	}
-	sc := cfg.Cipher.StreamConn(raw)
+	sc := cfg.Cipher.StreamConn(buffered)
 	_ = sc.SetWriteDeadline(time.Now().Add(timeout))
 	if _, err := sc.Write(tgt); err != nil {
 		_ = sc.Close()

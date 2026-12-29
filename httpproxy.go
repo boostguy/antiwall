@@ -222,7 +222,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 				return nil, err
 			}
 		}
-		return http.ReadResponse(bufio.NewReader(up), req)
+		return http.ReadResponse(bufio.NewReaderSize(up, 128*1024), req)
 	}
 
 	var (
