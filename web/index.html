@@ -486,6 +486,22 @@ button.danger:hover {
 </div>
 {{end}}
 
+<h2>Policies</h2>
+<div class="table-wrap">
+<table class="data-table">
+<thead>
+<tr><th>Policy</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+</thead>
+<tbody>
+{{range .Stats.Policies}}
+<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+{{else}}
+<tr><td class="empty" colspan="10">No data</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+
 <h2>Domains</h2>
 <div class="table-wrap">
 <table class="data-table">
@@ -504,22 +520,6 @@ button.danger:hover {
 <tr><th>Domain</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
 </tfoot>
 {{end}}
-</table>
-</div>
-
-<h2>Policies</h2>
-<div class="table-wrap">
-<table class="data-table">
-<thead>
-<tr><th>Policy</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
-</thead>
-<tbody>
-{{range .Stats.Policies}}
-<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
-{{else}}
-<tr><td class="empty" colspan="10">No data</td></tr>
-{{end}}
-</tbody>
 </table>
 </div>
 

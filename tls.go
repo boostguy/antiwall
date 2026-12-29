@@ -351,24 +351,25 @@ func FilterReachablePort(ips []string, port int, timeout time.Duration) []string
 // ResolveCandidates collects IPv4 A records for domain using step-1
 // CircumVolve DNS evasion queries. The system resolver is never used.
 func ResolveCandidates(domain string, servers []string, timeout time.Duration) []string {
-	var mu sync.Mutex
-	var out []string
-	seen := make(map[string]bool)
-	add := func(ip net.IP) {
-		v4 := ip.To4()
-		if v4 == nil || seen[v4.String()] {
-			return
-		}
-		seen[v4.String()] = true
-		out = append(out, v4.String())
-	}
-
-	runWave := func(strats []DNSStrategy) {
-		var wg sync.WaitGroup
+	runWave := func(strats []DNSStrategy) []string {
+		var valid []string
 		for _, srv := range servers {
-			if net.ParseIP(strings.TrimSpace(srv)) == nil {
-				continue
+			if s := strings.TrimSpace(srv); net.ParseIP(s) != nil {
+				valid = append(valid, s)
 			}
+		}
+		if len(valid) == 0 {
+			return nil
+		}
+		var (
+			mu   sync.Mutex
+			out  []string
+			seen = make(map[string]bool)
+		)
+		gotIP := make(chan struct{}, 1)
+		allDone := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, srv := range valid {
 			wg.Add(1)
 			go func(srv string) {
 				defer wg.Done()
@@ -377,55 +378,81 @@ func ResolveCandidates(domain string, servers []string, timeout time.Duration) [
 					if err != nil {
 						continue
 					}
+					added := false
 					mu.Lock()
 					for _, r := range results {
 						for _, ip := range r.IPs {
-							add(ip)
+							v4 := ip.To4()
+							if v4 == nil || seen[v4.String()] {
+								continue
+							}
+							seen[v4.String()] = true
+							out = append(out, v4.String())
+							added = true
 						}
 					}
 					mu.Unlock()
+					if added {
+						select {
+						case gotIP <- struct{}{}:
+						default:
+						}
+						return
+					}
 				}
-			}(strings.TrimSpace(srv))
+			}(srv)
 		}
-		wg.Wait()
+		go func() {
+			wg.Wait()
+			close(allDone)
+		}()
+		select {
+		case <-allDone:
+		case <-gotIP:
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-allDone:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		mu.Lock()
+		res := append([]string(nil), out...)
+		mu.Unlock()
+		return res
 	}
 
-	runWave([]DNSStrategy{DNSSingleFwdPtr})
-	if len(out) > 0 {
+	if out := runWave([]DNSStrategy{DNSSingleFwdPtr}); len(out) > 0 {
 		return out
 	}
-	runWave([]DNSStrategy{DNSPointerChain})
-	if len(out) > 0 {
+	if out := runWave([]DNSStrategy{DNSPointerChain}); len(out) > 0 {
 		return out
 	}
-	runWave([]DNSStrategy{DNSMultiQPtrAAAA, DNSMultiQPtrA, DNSMultiQQClass})
-	return out
+	return runWave([]DNSStrategy{DNSMultiQPtrAAAA, DNSMultiQPtrA, DNSMultiQQClass})
 }
 
 // ResolveCandidatesAAAA collects IPv6 AAAA records for domain using step-1
 // CircumVolve DNS evasion queries. The system resolver is never used.
 func ResolveCandidatesAAAA(domain string, servers []string, timeout time.Duration) []string {
-	var mu sync.Mutex
-	var out []string
-	seen := make(map[string]bool)
-	add := func(ip net.IP) {
-		if ip == nil || ip.To4() != nil || len(ip) != net.IPv6len {
-			return
-		}
-		s := ip.String()
-		if seen[s] {
-			return
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-
-	runWave := func(strats []DNSStrategy) {
-		var wg sync.WaitGroup
+	runWave := func(strats []DNSStrategy) []string {
+		var valid []string
 		for _, srv := range servers {
-			if net.ParseIP(strings.TrimSpace(srv)) == nil {
-				continue
+			if s := strings.TrimSpace(srv); net.ParseIP(s) != nil {
+				valid = append(valid, s)
 			}
+		}
+		if len(valid) == 0 {
+			return nil
+		}
+		var (
+			mu   sync.Mutex
+			out  []string
+			seen = make(map[string]bool)
+		)
+		gotIP := make(chan struct{}, 1)
+		allDone := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, srv := range valid {
 			wg.Add(1)
 			go func(srv string) {
 				defer wg.Done()
@@ -434,25 +461,57 @@ func ResolveCandidatesAAAA(domain string, servers []string, timeout time.Duratio
 					if err != nil {
 						continue
 					}
+					added := false
 					mu.Lock()
 					for _, r := range results {
 						for _, ip := range r.IPs {
-							add(ip)
+							if ip == nil || ip.To4() != nil || len(ip) != net.IPv6len {
+								continue
+							}
+							s := ip.String()
+							if seen[s] {
+								continue
+							}
+							seen[s] = true
+							out = append(out, s)
+							added = true
 						}
 					}
 					mu.Unlock()
+					if added {
+						select {
+						case gotIP <- struct{}{}:
+						default:
+						}
+						return
+					}
 				}
-			}(strings.TrimSpace(srv))
+			}(srv)
 		}
-		wg.Wait()
+		go func() {
+			wg.Wait()
+			close(allDone)
+		}()
+		select {
+		case <-allDone:
+		case <-gotIP:
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-allDone:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+		mu.Lock()
+		res := append([]string(nil), out...)
+		mu.Unlock()
+		return res
 	}
 
-	runWave([]DNSStrategy{DNSSingleFwdPtr})
-	if len(out) > 0 {
+	if out := runWave([]DNSStrategy{DNSSingleFwdPtr}); len(out) > 0 {
 		return out
 	}
-	runWave([]DNSStrategy{DNSPointerChain})
-	return out
+	return runWave([]DNSStrategy{DNSPointerChain})
 }
 
 // hasGlobalIPv6 reports whether any active non-loopback local network interface

@@ -67,9 +67,10 @@ var (
 		TLSVer0304Sub, TLSVer0304Scatter, TLSVer0304, TLSVer0304SNI,
 		TLSSNIMicro, TLSSNIFrag3, TLSSNIPreExt, TLSSNIFrag,
 	}}
-	// General foreign / default TLS hosts: always use record/version evasion.
+	// General foreign / default TLS hosts: try zero-overhead 0x0304 first, then
+	// SNI record fragmentation for servers that reject 0x0304 outer version.
 	policyForeign = relayPolicy{"foreign-frag", []TLSStrategy{
-		TLSVer0304, TLSVer0304Sub, TLSSNIFrag, TLSSNIPreExt, TLSSNIFrag3,
+		TLSVer0304, TLSSNIFrag, TLSSNIPreExt, TLSVer0304Sub, TLSSNIFrag3,
 	}}
 	policyForcedFallback = relayPolicy{Name: "forced-fallback"}
 )
@@ -833,14 +834,38 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	if len(ips) > 0 {
 		strats := s.strategiesFor(target, pol)
 		raceStart := time.Now()
-		up, first, strat, derr = s.raceTLS(target, ips, port, records, sni, pol.Name, strats)
-		if derr != nil && len(strats) == 1 {
-			s.clearStrategy(target)
-			up, first, strat, derr = s.raceTLS(target, ips, port, records, sni, pol.Name, pol.Strategies)
+		if len(strats) == 1 {
+			// Warm fast-path: dial only the single fastest cached IP with the
+			// cached winning strategy instead of opening parallel connections.
+			var allDialFailed bool
+			up, first, strat, allDialFailed, derr = s.raceTLSInternal(target, ips[:1], port, records, sni, pol.Name, strats)
+			if derr != nil {
+				retryStrats := pol.Strategies
+				if s.cfg.TLSStrategy != "" {
+					retryStrats = strats
+				}
+				var retryIPs []string
+				if allDialFailed {
+					// ips[0] failed TCP dial; skip it and try remaining candidates.
+					retryIPs = ips[1:]
+				} else {
+					s.clearStrategy(target)
+					if len(ips) > 1 {
+						retryIPs = append(append([]string(nil), ips[1:]...), ips[0])
+					} else {
+						retryIPs = ips
+					}
+				}
+				if len(retryIPs) > 0 {
+					up, first, strat, _, derr = s.raceTLSInternal(target, retryIPs, port, records, sni, pol.Name, retryStrats)
+				}
+			}
+		} else {
+			up, first, strat, _, derr = s.raceTLSInternal(target, ips, port, records, sni, pol.Name, strats)
 		}
 		if derr != nil && focus {
 			time.Sleep(30 * time.Millisecond)
-			up, first, strat, derr = s.raceTLS(target, ips, port, records, sni, pol.Name, pol.Strategies)
+			up, first, strat, _, derr = s.raceTLSInternal(target, ips, port, records, sni, pol.Name, pol.Strategies)
 		}
 		raceLat = time.Since(raceStart)
 	} else {
@@ -1079,6 +1104,17 @@ func (s *SOCKSServer) dialThreeTier(host string, port int, focus, bypass bool) (
 	return nil, ModeBreak, "direct-tcp", "", 0, err
 }
 
+func (s *SOCKSServer) blockedRetryTTL() time.Duration {
+	ttl := 60 * time.Second
+	if s.currentUpstream() == nil {
+		ttl = 15 * time.Second
+	}
+	if s.cfg.CacheTTL > 0 && s.cfg.CacheTTL < ttl {
+		ttl = s.cfg.CacheTTL
+	}
+	return ttl
+}
+
 func (s *SOCKSServer) resolveBreakCandidates(target string, port int, focus bool) []string {
 	if focus {
 		return s.resolveFocus(target)
@@ -1086,23 +1122,30 @@ func (s *SOCKSServer) resolveBreakCandidates(target string, port int, focus bool
 	if net.ParseIP(target) != nil {
 		return []string{target}
 	}
-	if port <= 0 {
-		port = 443
-	}
+	blockedTTL := s.blockedRetryTTL()
+	now := time.Now()
+	var ips []string
+	blockedFresh := make(map[string]bool)
 	if s.cfg.Resolver != nil {
-		if rec, err := s.cfg.Resolver.Refresh(target, false); err == nil && rec != nil {
-			if reach := rec.Reachable(s.cfg.CacheTTL, time.Now()); len(reach) > 0 {
-				return reach
+		if rec, err := s.cfg.Resolver.ResolveFast(target, blockedTTL); err == nil && rec != nil {
+			ips = rec.Candidates(s.cfg.CacheTTL, blockedTTL, now)
+			for _, r := range rec.IPs {
+				if r.Status == IPBlocked && r.Fresh(blockedTTL, now) {
+					blockedFresh[r.IP] = true
+				}
+			}
+		}
+	} else if len(s.cfg.DNSServers) > 0 {
+		ips = ResolveCandidates(target, s.cfg.DNSServers, s.cfg.DNSTimeout)
+	}
+	if IsGitHubWebDomain(target) {
+		for _, seed := range githubWebSeeds {
+			if !blockedFresh[seed] {
+				ips = appendUnique(ips, seed)
 			}
 		}
 	}
-	if len(s.cfg.DNSServers) > 0 {
-		ips := ResolveCandidates(target, s.cfg.DNSServers, s.cfg.DNSTimeout)
-		if reach := FilterReachablePort(ips, port, s.cfg.DialTimeout); len(reach) > 0 {
-			return reach
-		}
-	}
-	return nil
+	return ips
 }
 
 func (s *SOCKSServer) dialIPs(host string, ips []string, port int) (net.Conn, error) {
@@ -1228,161 +1271,247 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 }
 
 func (s *SOCKSServer) raceTLS(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, error) {
+	conn, first, strat, _, err := s.raceTLSInternal(host, ips, port, records, sni, policy, strats)
+	return conn, first, strat, err
+}
+
+func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, error) {
 	if len(strats) == 0 {
 		strats = relayPolicyFor(host).Strategies
 	}
 	if len(ips) == 0 {
-		return nil, nil, "", errors.New("no IP candidates")
+		return nil, nil, "", false, errors.New("no IP candidates")
 	}
 
 	waveIPs := ips
-	if len(waveIPs) > 3 {
-		waveIPs = waveIPs[:3]
+	maxIPs := 2
+	if len(strats) == 1 {
+		maxIPs = 3
+	}
+	if len(waveIPs) > maxIPs {
+		waveIPs = waveIPs[:maxIPs]
 	}
 
 	var lastErr error
+	allDialFailed := false
 	const stratsPerWave = 2
 	for i := 0; i < len(strats); i += stratsPerWave {
 		end := i + stratsPerWave
 		if end > len(strats) {
 			end = len(strats)
 		}
-		conn, first, strat, err := s.raceTLSWave(host, waveIPs, port, records, sni, policy, strats[i:end])
+		conn, first, strat, dialFailed, err := s.raceTLSWave(host, waveIPs, port, records, sni, policy, strats[i:end])
 		if err == nil && conn != nil {
-			return conn, first, strat, nil
+			return conn, first, strat, false, nil
 		}
 		if err != nil {
 			lastErr = err
+		}
+		if dialFailed {
+			allDialFailed = true
+			// Changing TLS framing cannot fix unreachable TCP ports; stop immediately.
+			break
 		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no strategy produced a server response")
 	}
-	return nil, nil, "", lastErr
+	for _, ip := range waveIPs {
+		if net.ParseIP(ip) != nil {
+			s.mark(host, ip, IPBlocked, 0, lastErr.Error())
+		}
+	}
+	return nil, nil, "", allDialFailed, lastErr
 }
 
-func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, error) {
+func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, error) {
+	var validStrats []TLSStrategy
+	for _, st := range strats {
+		if st != "" && st != "none" {
+			validStrats = append(validStrats, st)
+		}
+	}
+	var validIPs []string
+	for _, ip := range ips {
+		if net.ParseIP(ip) != nil {
+			validIPs = append(validIPs, ip)
+		}
+	}
+	if len(validStrats) == 0 || len(validIPs) == 0 {
+		return nil, nil, "", false, errors.New("no IP candidates")
+	}
+
 	type candidate struct {
-		ip    string
-		strat TLSStrategy
+		ip       string
+		strat    TLSStrategy
+		stratIdx int
 	}
-	var cands []candidate
-	for _, strat := range strats {
-		if strat == "" || strat == "none" {
-			continue
-		}
-		for _, ip := range ips {
-			if net.ParseIP(ip) == nil {
-				continue
-			}
-			cands = append(cands, candidate{ip: ip, strat: strat})
-		}
-	}
-	if len(cands) == 0 {
-		return nil, nil, "", errors.New("no IP candidates")
-	}
-
 	type result struct {
-		cand  candidate
-		conn  net.Conn
-		first []byte
-		err   error
+		cand    candidate
+		conn    net.Conn
+		first   []byte
+		lat     time.Duration
+		dialErr bool
+		err     error
 	}
-	results := make(chan result, len(cands))
-	var wg sync.WaitGroup
 
-	for _, cd := range cands {
-		wg.Add(1)
-		go func(cd candidate) {
-			defer wg.Done()
-			start := time.Now()
-			var res result
-			res.cand = cd
-			defer func() {
-				msg := ""
-				if res.err != nil {
-					msg = res.err.Error()
-				}
-				RecordAttempt(host, policy, string(cd.strat), cd.ip, res.conn != nil, time.Since(start), msg)
-				results <- res
-			}()
+	dialTimeout := s.cfg.DialTimeout
+	if s.cfg.TLSRaceTimeout > 0 && s.cfg.TLSRaceTimeout < dialTimeout {
+		dialTimeout = s.cfg.TLSRaceTimeout
+	}
 
-			d := net.Dialer{Timeout: s.cfg.DialTimeout}
-			conn, err := d.Dial("tcp", net.JoinHostPort(cd.ip, strconv.Itoa(port)))
-			if err != nil {
-				res.err = err
-				return
-			}
-			if tc, ok := conn.(*net.TCPConn); ok {
-				_ = tc.SetNoDelay(true)
-			}
-			_ = conn.SetDeadline(time.Now().Add(s.cfg.TLSRaceTimeout))
-			sc := &recordSplitConn{Conn: conn, host: sni, strat: cd.strat}
-			for _, r := range records {
-				if err := writeAll(sc, r); err != nil {
-					_ = conn.Close()
+	results := make(chan result, len(validStrats)*len(validIPs))
+	launch := func(stratIdx int) int {
+		st := validStrats[stratIdx]
+		for _, ip := range validIPs {
+			cd := candidate{ip: ip, strat: st, stratIdx: stratIdx}
+			go func(cd candidate) {
+				start := time.Now()
+				var res result
+				res.cand = cd
+				defer func() {
+					res.lat = time.Since(start)
+					msg := ""
+					if res.err != nil {
+						msg = res.err.Error()
+					}
+					RecordAttempt(host, policy, string(cd.strat), cd.ip, res.conn != nil, res.lat, msg)
+					results <- res
+				}()
+
+				d := net.Dialer{Timeout: dialTimeout}
+				conn, err := d.Dial("tcp", net.JoinHostPort(cd.ip, strconv.Itoa(port)))
+				if err != nil {
+					res.dialErr = true
 					res.err = err
 					return
 				}
-			}
-			buf := make([]byte, 8192)
-			n, err := conn.Read(buf)
-			if err != nil || n == 0 {
-				_ = conn.Close()
-				if err == nil {
-					err = io.EOF
+				setTCPNoDelay(conn)
+				_ = conn.SetDeadline(time.Now().Add(s.cfg.TLSRaceTimeout))
+				sc := &recordSplitConn{Conn: conn, host: sni, strat: cd.strat}
+				for _, r := range records {
+					if err := writeAll(sc, r); err != nil {
+						_ = conn.Close()
+						res.err = err
+						return
+					}
 				}
-				res.err = err
-				return
-			}
-			_ = conn.SetDeadline(time.Time{})
-			res.conn = conn
-			res.first = append([]byte(nil), buf[:n]...)
-		}(cd)
+				buf := make([]byte, 8192)
+				n, err := conn.Read(buf)
+				if err != nil || n == 0 {
+					_ = conn.Close()
+					if err == nil {
+						err = io.EOF
+					}
+					res.err = err
+					return
+				}
+				_ = conn.SetDeadline(time.Time{})
+				res.conn = conn
+				res.first = append([]byte(nil), buf[:n]...)
+			}(cd)
+		}
+		return len(validIPs)
 	}
 
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
+	// Launch primary strategy first; stagger secondary strategy by 200ms so
+	// fast single-record 0x0304 connections avoid extra parallel sockets,
+	// while still failing over immediately if primary fails after TCP connect.
+	inFlight := launch(0)
+	primaryLeft := inFlight
+	primaryAllDialErr := true
+	nextStrat := 1
+
+	var staggerTimer *time.Timer
+	var staggerC <-chan time.Time
+	if nextStrat < len(validStrats) {
+		staggerTimer = time.NewTimer(200 * time.Millisecond)
+		staggerC = staggerTimer.C
+	}
+	stopStagger := func() {
+		if staggerTimer != nil {
+			staggerTimer.Stop()
+			staggerTimer = nil
+			staggerC = nil
+		}
+	}
+	defer stopStagger()
 
 	var winner result
 	var lastErr error
-	errByIP := make(map[string]error)
-	for r := range results {
-		if r.conn != nil {
-			winner = r
-			break
-		}
-		if r.err != nil {
-			lastErr = r.err
-			errByIP[r.cand.ip] = r.err
-		}
-	}
-	go func() {
-		for r := range results {
+	dialErrByIP := make(map[string]error)
+	anyTLSReach := false
+
+	for inFlight > 0 {
+		select {
+		case r := <-results:
+			inFlight--
+			if r.cand.stratIdx == 0 {
+				primaryLeft--
+				if !r.dialErr {
+					primaryAllDialErr = false
+				}
+			}
+			if !r.dialErr {
+				anyTLSReach = true
+			}
 			if r.conn != nil {
-				_ = r.conn.Close()
+				winner = r
+				stopStagger()
+				goto done
+			}
+			if r.err != nil {
+				lastErr = r.err
+				if r.dialErr {
+					dialErrByIP[r.cand.ip] = r.err
+				}
+			}
+			if r.cand.stratIdx == 0 && primaryLeft == 0 && nextStrat < len(validStrats) {
+				stopStagger()
+				if !primaryAllDialErr {
+					for nextStrat < len(validStrats) {
+						inFlight += launch(nextStrat)
+						nextStrat++
+					}
+				}
+			}
+		case <-staggerC:
+			stopStagger()
+			for nextStrat < len(validStrats) {
+				inFlight += launch(nextStrat)
+				nextStrat++
 			}
 		}
-	}()
+	}
+
+done:
+	if inFlight > 0 {
+		go func(rem int) {
+			for i := 0; i < rem; i++ {
+				r := <-results
+				if r.conn != nil {
+					_ = r.conn.Close()
+				}
+			}
+		}(inFlight)
+	}
 
 	if winner.conn == nil {
 		if lastErr == nil {
 			lastErr = errors.New("no strategy produced a server response")
 		}
-		for ip, err := range errByIP {
+		for ip, err := range dialErrByIP {
 			s.mark(host, ip, IPBlocked, 0, err.Error())
 		}
-		return nil, nil, "", lastErr
+		return nil, nil, "", !anyTLSReach && len(dialErrByIP) > 0, lastErr
 	}
-	s.mark(host, winner.cand.ip, IPReachable, 0, "")
-	for ip, err := range errByIP {
+	s.mark(host, winner.cand.ip, IPReachable, winner.lat, "")
+	for ip, err := range dialErrByIP {
 		if ip != winner.cand.ip {
 			s.mark(host, ip, IPBlocked, 0, err.Error())
 		}
 	}
-	return winner.conn, winner.first, winner.cand.strat, nil
+	return winner.conn, winner.first, winner.cand.strat, false, nil
 }
 
 func (s *SOCKSServer) strategiesFor(host string, pol relayPolicy) []TLSStrategy {

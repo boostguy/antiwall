@@ -2,8 +2,10 @@ package aaw
 
 import (
 	"bytes"
+	"net"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -235,5 +237,170 @@ func TestBypassDomainSetAndIPCache(t *testing.T) {
 	s.deleteBypassIP("www.baidu.com")
 	if got := s.cachedBypassIP("www.baidu.com"); got != "" {
 		t.Fatalf("cachedBypassIP after delete = %q, want empty", got)
+	}
+}
+
+func TestPerformanceCacheOrderingAndNegativeCache(t *testing.T) {
+	rc, err := OpenResolverCache(CacheConfig{
+		CacheFile: filepath.Join(t.TempDir(), "ipcache.json"),
+		TTL:       10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rc.Cache().SetResolved("cdn.example", []string{"1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"}, now)
+	rc.Cache().Mark("cdn.example", "1.1.1.1", IPReachable, 95*time.Millisecond, "", now)
+	rc.Cache().Mark("cdn.example", "2.2.2.2", IPReachable, 33*time.Millisecond, "", now)
+	rc.Cache().Mark("cdn.example", "3.3.3.3", IPBlocked, 0, "timeout", now)
+	// 4.4.4.4 stays IPUnknown.
+
+	rec := rc.Cache().Record("cdn.example")
+	cands := rec.Candidates(10*time.Minute, 60*time.Second, now)
+	want := []string{"2.2.2.2", "1.1.1.1", "4.4.4.4"}
+	if len(cands) != len(want) {
+		t.Fatalf("Candidates = %v, want %v", cands, want)
+	}
+	for i := range want {
+		if cands[i] != want[i] {
+			t.Fatalf("Candidates[%d] = %q, want %q (full=%v)", i, cands[i], want[i], cands)
+		}
+	}
+
+	// Negative cache: when all IPs for a domain are freshly blocked,
+	// resolveBreakCandidates must return nil immediately (no DNS/probe stall).
+	rc.Cache().SetResolved("blocked.example", []string{"20.205.243.166", "20.6.7.17"}, now)
+	rc.Cache().Mark("blocked.example", "20.205.243.166", IPBlocked, 0, "timeout", now)
+	rc.Cache().Mark("blocked.example", "20.6.7.17", IPBlocked, 0, "timeout", now)
+
+	s := NewSOCKSServer(SOCKSConfig{
+		Resolver:   rc,
+		DNSServers: []string{"192.0.2.1"}, // unreachable RFC5737 IP: must NOT be queried
+		DNSTimeout: 2 * time.Second,
+		CacheTTL:   10 * time.Minute,
+		Quiet:      true,
+	})
+	start := time.Now()
+	got := s.resolveBreakCandidates("blocked.example", 443, false)
+	elapsed := time.Since(start)
+	if len(got) != 0 {
+		t.Fatalf("resolveBreakCandidates(all-blocked) = %v, want empty", got)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("resolveBreakCandidates(all-blocked) took %v, expected immediate negative cache return", elapsed)
+	}
+}
+
+func TestRaceTLSSingleShotFastPathAndDeadPortEarlyStop(t *testing.T) {
+	// 1. Start a local TLS echo server that accepts any ClientHello and replies.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	var accepts atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepts.Add(1)
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				if _, err := c.Read(buf); err == nil {
+					_, _ = c.Write([]byte{0x16, 0x03, 0x03, 0x00, 0x02, 0x02, 0x00})
+				}
+			}(c)
+		}
+	}()
+
+	rc, err := OpenResolverCache(CacheConfig{
+		CacheFile: filepath.Join(t.TempDir(), "ipcache.json"),
+		TTL:       10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewSOCKSServer(SOCKSConfig{
+		Resolver:       rc,
+		DialTimeout:    time.Second,
+		TLSRaceTimeout: time.Second,
+		CacheTTL:       10 * time.Minute,
+		Quiet:          true,
+	})
+	rec := buildTestClientHelloRecord("fast.example")
+
+	// Cold race with 2 strategies: primary (TLSVer0304) wins immediately before
+	// the 200ms stagger, so only 1 connection is opened and real latency is recorded.
+	conn, first, strat, err := s.raceTLS("fast.example", []string{"127.0.0.1"}, port, [][]byte{rec}, "fast.example", "foreign-frag", policyForeign.Strategies)
+	if err != nil {
+		t.Fatalf("raceTLS cold: %v", err)
+	}
+	_ = conn.Close()
+	if len(first) == 0 || strat != TLSVer0304 {
+		t.Fatalf("got strat=%q len(first)=%d, want %q", strat, len(first), TLSVer0304)
+	}
+	if got := accepts.Load(); got != 1 {
+		t.Fatalf("staggered race opened %d connections, want 1", got)
+	}
+	cached := rc.Cache().Record("fast.example")
+	if cached == nil || len(cached.IPs) != 1 || cached.IPs[0].Status != IPReachable || cached.IPs[0].LatencyMs <= 0 {
+		t.Fatalf("winner latency not recorded properly: %+v", cached)
+	}
+
+	// 2. Dead TCP port (closed listener): raceTLS must stop after Wave 1
+	// instead of retrying all 3 waves of policyForeign.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := deadLn.Addr().(*net.TCPAddr).Port
+	_ = deadLn.Close()
+
+	_, _, _, err = s.raceTLS("dead.example", []string{"127.0.0.1"}, deadPort, [][]byte{rec}, "dead.example", "foreign-frag", policyForeign.Strategies)
+	if err == nil {
+		t.Fatalf("raceTLS to closed port unexpectedly succeeded")
+	}
+	deadRec := rc.Cache().Record("dead.example")
+	if deadRec == nil || len(deadRec.IPs) != 1 || deadRec.IPs[0].Status != IPBlocked {
+		t.Fatalf("dead port IP not marked blocked: %+v", deadRec)
+	}
+}
+
+func TestGitHubWebSeedsSkipBlockedEdge(t *testing.T) {
+	if !IsGitHubWebDomain("github.com") || !IsGitHubWebDomain("www.github.com") {
+		t.Fatalf("IsGitHubWebDomain should match github.com and www.github.com")
+	}
+	if IsGitHubWebDomain("api.github.com") || IsGitHubWebDomain("gist.github.com") {
+		t.Fatalf("IsGitHubWebDomain must not match api/gist subdomains")
+	}
+	rc, err := OpenResolverCache(CacheConfig{
+		CacheFile: filepath.Join(t.TempDir(), "ipcache.json"),
+		TTL:       10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rc.Cache().SetResolved("github.com", []string{"57.155.223.240"}, now)
+	rc.Cache().Mark("github.com", "57.155.223.240", IPBlocked, 0, "i/o timeout", now)
+
+	s := NewSOCKSServer(SOCKSConfig{
+		Resolver: rc,
+		CacheTTL: 10 * time.Minute,
+		Quiet:    true,
+	})
+	ips := s.resolveBreakCandidates("github.com", 443, false)
+	if len(ips) < 3 {
+		t.Fatalf("expected backup githubWebSeeds when 57.155.223.240 is blocked, got %v", ips)
+	}
+	for _, ip := range ips {
+		if ip == "57.155.223.240" {
+			t.Fatalf("freshly blocked IP 57.155.223.240 must be excluded from candidates: %v", ips)
+		}
 	}
 }

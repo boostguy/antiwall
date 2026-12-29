@@ -316,7 +316,11 @@ func QueryDNSCollectType(server, domain string, qtype uint16, strat DNSStrategy,
 		}
 		res.Elapsed = elapsed
 		results = append(results, res)
-		shortDeadline := time.Now().Add(400 * time.Millisecond)
+		grace := 150 * time.Millisecond
+		if len(res.IPs) > 0 {
+			grace = 60 * time.Millisecond
+		}
+		shortDeadline := time.Now().Add(grace)
 		if shortDeadline.Before(deadline) {
 			deadline = shortDeadline
 		}

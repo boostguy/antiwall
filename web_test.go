@@ -207,12 +207,13 @@ func TestWebStatsPlainHTML(t *testing.T) {
 		t.Errorf("expected #ips anchor before Refresh link (ips=%d, refresh=%d)", ipsLinkIdx, refreshIdx)
 	}
 
-	// Verify section order: Strategies and Upstreams appear above Domains.
+	// Verify section order: Strategies, Upstreams, and Policies appear above Domains.
 	stratIdx := strings.Index(body, "<h2>Strategies</h2>")
 	upIdx := strings.Index(body, "<h2>Upstreams</h2>")
+	polIdx := strings.Index(body, "<h2>Policies</h2>")
 	domIdx := strings.Index(body, "<h2>Domains</h2>")
-	if stratIdx < 0 || upIdx < 0 || domIdx < 0 || stratIdx >= domIdx || upIdx >= domIdx {
-		t.Errorf("expected Strategies (%d) and Upstreams (%d) above Domains (%d)", stratIdx, upIdx, domIdx)
+	if stratIdx < 0 || upIdx < 0 || polIdx < 0 || domIdx < 0 || stratIdx >= domIdx || upIdx >= domIdx || polIdx >= domIdx {
+		t.Errorf("expected Strategies (%d), Upstreams (%d), and Policies (%d) above Domains (%d)", stratIdx, upIdx, polIdx, domIdx)
 	}
 }
 

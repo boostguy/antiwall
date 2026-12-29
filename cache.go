@@ -72,7 +72,11 @@ func (r *DomainRecord) Reachable(ttl time.Duration, now time.Time) []string {
 		if rec.Status != IPReachable || !rec.Fresh(ttl, now) {
 			continue
 		}
-		reach = append(reach, cand{ip: rec.IP, ms: rec.LatencyMs})
+		ms := rec.LatencyMs
+		if ms <= 0 {
+			ms = 1 << 30
+		}
+		reach = append(reach, cand{ip: rec.IP, ms: ms})
 	}
 	sort.SliceStable(reach, func(i, j int) bool { return reach[i].ms < reach[j].ms })
 	out := make([]string, len(reach))
@@ -80,6 +84,41 @@ func (r *DomainRecord) Reachable(ttl time.Duration, now time.Time) []string {
 		out[i] = c.ip
 	}
 	return out
+}
+
+// Candidates returns fresh reachable IPs (fastest first) followed by unchecked
+// or stale-marked IPs, excluding IPs freshly marked blocked within blockedTTL.
+func (r *DomainRecord) Candidates(ttl, blockedTTL time.Duration, now time.Time) []string {
+	out := r.Reachable(ttl, now)
+	seen := make(map[string]bool, len(out))
+	for _, ip := range out {
+		seen[ip] = true
+	}
+	for _, rec := range r.IPs {
+		if seen[rec.IP] {
+			continue
+		}
+		if rec.Status == IPBlocked && rec.Fresh(blockedTTL, now) {
+			continue
+		}
+		seen[rec.IP] = true
+		out = append(out, rec.IP)
+	}
+	return out
+}
+
+// AllBlockedFresh reports whether every cached IP is freshly marked blocked
+// within blockedTTL (negative cache hit).
+func (r *DomainRecord) AllBlockedFresh(blockedTTL time.Duration, now time.Time) bool {
+	if len(r.IPs) == 0 {
+		return false
+	}
+	for _, rec := range r.IPs {
+		if rec.Status != IPBlocked || !rec.Fresh(blockedTTL, now) {
+			return false
+		}
+	}
+	return true
 }
 
 // Blocked returns fresh blocked IPs.
@@ -262,7 +301,11 @@ func (c *IPCache) Mark(domain, ip string, status IPStatus, latency time.Duration
 		r.CheckedAt = now
 		r.Error = errMsg
 		if status == IPReachable {
-			r.LatencyMs = latency.Milliseconds()
+			ms := latency.Milliseconds()
+			if ms <= 0 && latency > 0 {
+				ms = 1
+			}
+			r.LatencyMs = ms
 			r.Failures = 0
 		} else {
 			r.LatencyMs = 0
@@ -272,7 +315,11 @@ func (c *IPCache) Mark(domain, ip string, status IPStatus, latency time.Duration
 	}
 	r := IPRecord{IP: ip, Status: status, CheckedAt: now, Error: errMsg}
 	if status == IPReachable {
-		r.LatencyMs = latency.Milliseconds()
+		ms := latency.Milliseconds()
+		if ms <= 0 && latency > 0 {
+			ms = 1
+		}
+		r.LatencyMs = ms
 	} else {
 		r.Failures = 1
 	}
@@ -361,6 +408,34 @@ func (rc *ResolverCache) Config() CacheConfig { return rc.cfg }
 func (rc *ResolverCache) domainLock(domain string) *sync.Mutex {
 	m, _ := rc.locks.LoadOrStore(domain, &sync.Mutex{})
 	return m.(*sync.Mutex)
+}
+
+// ResolveFast resolves one domain using cached IPs when fresh, skipping the
+// synchronous throwaway TCP ProbeIPs pass so live connections dial directly in
+// a single RTT. When all cached IPs are freshly blocked within blockedTTL, it
+// returns immediately (negative cache) instead of re-probing dead IPs.
+func (rc *ResolverCache) ResolveFast(domain string, blockedTTL time.Duration) (*DomainRecord, error) {
+	mu := rc.domainLock(domain)
+	mu.Lock()
+	defer mu.Unlock()
+
+	now := time.Now()
+	rec := rc.cache.Record(domain)
+	if rec != nil && len(rec.IPs) > 0 && rec.DNSFresh(rc.cfg.TTL, now) {
+		if len(rec.Candidates(rc.cfg.TTL, blockedTTL, now)) > 0 || rec.AllBlockedFresh(blockedTTL, now) {
+			return rec, nil
+		}
+	}
+
+	ips := ResolveFocusCandidates(domain, rc.cfg.DNSServers, rc.cfg.DNSTimeout)
+	if len(ips) == 0 {
+		if rec != nil && len(rec.IPs) > 0 {
+			return rec, nil
+		}
+		return nil, fmt.Errorf("no IPv4 candidates for %s", domain)
+	}
+	rc.cache.SetResolved(domain, ips, now)
+	return rc.cache.Record(domain), nil
 }
 
 // Refresh resolves and probes one domain unless its cache entry is fresh.

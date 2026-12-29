@@ -251,6 +251,30 @@ var xEdgeSeeds = []string{
 	"172.66.0.227",
 }
 
+// IsGitHubWebDomain reports whether domain is served by GitHub's main web
+// frontend edges (github.com / www.github.com).
+func IsGitHubWebDomain(domain string) bool {
+	d := normalizeDomain(domain)
+	return d == "github.com" || d == "www.github.com"
+}
+
+// githubWebSeeds are official GitHub web frontend IPs (Asia-Pacific edges
+// first, then US/EU). Because DNS for github.com returns only one IP at a time
+// (which can be intermittently throttled or blackholed), seeding multiple
+// verified edges lets antiwall immediately fail over to a fast healthy edge.
+var githubWebSeeds = []string{
+	"20.205.243.166", // Singapore (Southeast Asia)
+	"20.247.166.64",  // Southeast Asia
+	"20.6.7.17",      // Asia
+	"20.27.177.113",  // Japan East
+	"20.200.245.247", // Asia
+	"4.237.22.38",    // Australia East
+	"57.155.223.240", // Asia
+	"140.82.112.3",   // US East
+	"140.82.114.4",   // US West
+	"140.82.121.3",   // EU
+}
+
 func isYouTubeDomain(domain string) bool {
 	for _, s := range []string{
 		"youtube.com", "youtu.be", "youtube-nocookie.com",
