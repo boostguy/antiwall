@@ -1,0 +1,29 @@
+# Blocked domains in focus: X (Twitter), Google web, YouTube web.
+# One domain per line. Subdomains match their listed parent.
+# Blank lines and anything after '#' are ignored.
+
+# X / Twitter
+x.com
+twitter.com
+t.co
+twimg.com
+
+# Google web
+google.com
+translate.google.com
+gemini.google.com
+google.com.hk
+googleapis.com
+googleusercontent.com
+gstatic.com
+
+# YouTube web
+youtube.com
+youtu.be
+youtube-nocookie.com
+youtubei.googleapis.com
+ytimg.com
+googlevideo.com
+ggpht.com
+googlesyndication.com
+doubleclick.net

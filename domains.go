@@ -1,0 +1,281 @@
+package aaw
+
+import (
+	"fmt"
+	"strings"
+)
+
+// PolicyMode selects how antiwall handles forced-fallback domains:
+//   - PolicyWork ("work" / "1"): 3-tier bypass/break/fallback plus a list of
+//     domains forced directly to the upstream Shadowsocks/SOCKS5 fallback.
+//   - PolicyNone ("none" / "2"): 3-tier bypass/break/fallback with no forced
+//     fallback domains.
+type PolicyMode string
+
+const (
+	PolicyWork PolicyMode = "work"
+	PolicyNone PolicyMode = "none"
+)
+
+// ParsePolicyMode parses -policy values ("1"/"work" or "2"/"none").
+func ParsePolicyMode(raw string) (PolicyMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "1", "work":
+		return PolicyWork, nil
+	case "2", "none":
+		return PolicyNone, nil
+	default:
+		return "", fmt.Errorf("unknown policy %q (use 1/work or 2/none)", raw)
+	}
+}
+
+// defaultForcedFallbackDomains are routed directly to Tier-3 fallback (when
+// an upstream proxy is configured and PolicyMode == PolicyWork) because they
+// either geo-restrict mainland China egress IPs or have hard-blocked IP ranges.
+var defaultForcedFallbackDomains = []string{
+	"openai.com",
+	"chatgpt.com",
+	"oaistatic.com",
+	"oaiusercontent.com",
+	"claude.ai",
+	"anthropic.com",
+	// Google Gemini / AI Studio / Antigravity (agy) / Cloud Code
+	"gemini.google.com",
+	"gemini.gstatic.com",
+	"aistudio.google.com",
+	"generativelanguage.googleapis.com",
+	"aiplatform.googleapis.com",
+	"alkalimakersuite-pa.clients6.google.com",
+	"alkalimakersuiteapplets.pa.clients6.google.com",
+	"antigravity.google",
+	"antigravity.googleapis.com",
+	"antigravity-pa.googleapis.com",
+	"daily-antigravity-pa.googleapis.com",
+	"cloudcode-pa.googleapis.com",
+	"daily-cloudcode-pa.googleapis.com",
+	"autopush-cloudcode-pa.googleapis.com",
+	"staging-cloudcode-pa.googleapis.com",
+	"cloudaicompanion.googleapis.com",
+	"aicode.googleapis.com",
+	"jetski-webchannel.googleapis.com",
+	"antigravity-hub-auto-updater-974169037036.us-central1.run.app",
+	"antigravity-auto-updater-974169037036.us-central1.run.app",
+	"oauth2.googleapis.com",
+	"proactivebackend-pa.googleapis.com",
+	"labs.google",
+	"jules.google.com",
+	"copilot.github.com",
+	"api.githubcopilot.com",
+	"cursor.sh",
+	"cursor.com",
+	"perplexity.ai",
+	"telegram.org",
+	"t.me",
+	"discord.com",
+	"discordapp.com",
+}
+
+// defaultBlockedDomains are the built-in focus domains covering X/Twitter,
+// Google web, and YouTube web/asset/streaming hosts.
+var defaultBlockedDomains = []string{
+	// X / Twitter
+	"x.com",
+	"twitter.com",
+	"t.co",
+	"twimg.com",
+	// Google web
+	"google.com",
+	"google.com.hk",
+	"googleapis.com",
+	"googleusercontent.com",
+	"gstatic.com",
+	// YouTube web & video
+	"youtube.com",
+	"youtu.be",
+	"youtube-nocookie.com",
+	"ytimg.com",
+	"googlevideo.com",
+	"ggpht.com",
+	"googlesyndication.com",
+	"doubleclick.net",
+}
+
+// DefaultGoogleSeeds are bootstrap Google frontend (GFE) IPv4 edges.
+var DefaultGoogleSeeds = []string{
+	"142.251.153.2",
+	"142.251.150.2",
+	"142.251.155.2",
+	"142.250.72.14",
+	"142.250.72.2",
+	"142.250.72.164",
+	"142.250.72.196",
+	"142.250.72.228",
+}
+
+// DefaultDNSServers are the recursive resolvers used for step-1 DNS evasion.
+var DefaultDNSServers = []string{"8.8.8.8", "1.1.1.1"}
+
+// domainMatches reports whether host equals a listed domain or is a subdomain of it.
+func domainMatches(host, domain string) bool {
+	return normDomainMatches(normalizeDomain(host), normalizeDomain(domain))
+}
+
+func normDomainMatches(h, d string) bool {
+	if h == "" || d == "" {
+		return false
+	}
+	if h == d {
+		return true
+	}
+	return len(h) > len(d) && h[len(h)-len(d)-1] == '.' && strings.HasSuffix(h, d)
+}
+
+func isFocusDomain(host string, list []string) bool {
+	h := normalizeDomain(host)
+	if h == "" {
+		return false
+	}
+	for _, d := range list {
+		if normDomainMatches(h, normalizeDomain(d)) {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultFocusDomains returns a copy of the built-in focus domain list.
+func DefaultFocusDomains() []string {
+	return append([]string(nil), defaultBlockedDomains...)
+}
+
+func normalizeDomain(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ToLower(s)
+	s = strings.TrimSuffix(s, ".")
+	return s
+}
+
+func isGoogleDomain(domain string) bool {
+	d := normalizeDomain(domain)
+	return d == "google.com" || d == "google" ||
+		strings.HasPrefix(d, "google.") || strings.Contains(d, ".google.")
+}
+
+var googleEdgeSuffixes = []string{
+	"youtube.com",
+	"youtu.be",
+	"youtube-nocookie.com",
+	"ytimg.com",
+	"ggpht.com",
+	"gstatic.com",
+	"googleapis.com",
+	"googleusercontent.com",
+	"googlesyndication.com",
+	"doubleclick.net",
+}
+
+// googleVideoRedirectorSeeds serve redirector.googlevideo.com (ClientMapServer).
+var googleVideoRedirectorSeeds = []string{
+	"120.232.233.161",
+	"120.232.233.160",
+	"120.232.233.162",
+	"120.232.233.163",
+}
+
+// googleEdgeSeedsV6 are verified Google frontend (GFE) IPv6 edges reachable
+// directly on port 443 with TLS record-framing evasion. Using IPv6 for YouTube
+// web/API ensures YouTube signs video playback URLs for the client's IPv6
+// address, matching direct IPv6 connections to real *.googlevideo.com GGC
+// clusters (whose IPv4 addresses are commonly IP-blocked).
+var googleEdgeSeedsV6 = []string{
+	"2001:4860:482d:d00::",
+	"2001:4860:4827:e00::",
+	"2001:4860:4826:d00::",
+	"2001:4860:482d:e00::",
+	"2001:4860:482c:d00::",
+	"2001:4860:482a:d00::",
+	"2001:4860:4829:e00::",
+	"2001:4860:482b:e00::",
+	"2001:4860:4827:d00::",
+}
+
+// IsGoogleVideoDomain reports whether domain is a YouTube video streaming or
+// GGC cache host (*.googlevideo.com, *.c.youtube.com) served by GVS/GGC servers
+// rather than GFE web frontends.
+func IsGoogleVideoDomain(domain string) bool {
+	return domainMatches(domain, "googlevideo.com") || domainMatches(domain, "c.youtube.com")
+}
+
+var xDomains = []string{
+	"x.com",
+	"twitter.com",
+	"t.co",
+	"twimg.com",
+	"twtrdns.net",
+}
+
+// IsXDomain reports whether domain belongs to the X / Twitter namespace.
+func IsXDomain(domain string) bool {
+	for _, d := range xDomains {
+		if domainMatches(domain, d) {
+			return true
+		}
+	}
+	return false
+}
+
+var xSiblingDomains = []string{
+	"x.com",
+	"www.x.com",
+	"api.x.com",
+	"twitter.com",
+	"t.co",
+	"pbs.twimg.com",
+	"abs.twimg.com",
+	"video.twimg.com",
+}
+
+// xEdgeSeeds are verified Cloudflare anycast edges serving x.com and twimg.com.
+var xEdgeSeeds = []string{
+	"104.18.39.145",
+	"104.18.39.161",
+	"104.18.39.81",
+	"104.18.39.225",
+	"172.64.150.129",
+	"172.64.148.197",
+	"104.18.36.146",
+	"172.64.151.110",
+	"104.18.37.127",
+	"104.18.39.59",
+	"162.159.140.229",
+	"172.66.0.227",
+}
+
+func isYouTubeDomain(domain string) bool {
+	for _, s := range []string{
+		"youtube.com", "youtu.be", "youtube-nocookie.com",
+		"ytimg.com", "googlevideo.com", "ggpht.com",
+		"youtubei.googleapis.com",
+	} {
+		if domainMatches(domain, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsGoogleEdgeDomain reports whether the bootstrap Google edge IPs are relevant.
+func IsGoogleEdgeDomain(domain string) bool {
+	if IsGoogleVideoDomain(domain) {
+		return false
+	}
+	if isGoogleDomain(domain) {
+		return true
+	}
+	for _, s := range googleEdgeSuffixes {
+		if domainMatches(domain, s) {
+			return true
+		}
+	}
+	return false
+}

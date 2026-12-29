@@ -1,0 +1,173 @@
+package aaw
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+)
+
+const (
+	// DefaultStatePath is the unified persistent file storing both the IP
+	// reachability cache and cumulative statistics.
+	DefaultStatePath = "state.json"
+	stateVersion     = 1
+)
+
+type stateFile struct {
+	Version   int        `json:"version"`
+	UpdatedAt time.Time  `json:"updated_at,omitempty"`
+	Cache     *cacheData `json:"cache"`
+	Stats     *statsData `json:"stats"`
+}
+
+// StateStore persists both the IP reachability cache and cumulative statistics
+// in a single owner-readable (0600), atomically written JSON file.
+type StateStore struct {
+	path   string
+	saveMu sync.Mutex
+	cache  *IPCache
+	stats  *Stats
+}
+
+// OpenState loads a unified state file at path, returning a fresh empty store
+// if the file does not exist yet.
+func OpenState(path string) (*StateStore, error) {
+	st := &StateStore{
+		path:  path,
+		cache: newIPCache(""),
+		stats: newStats(""),
+	}
+	st.cache.onSave = st.Save
+	st.stats.onSave = st.Save
+
+	if path == "" {
+		return st, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return st, nil
+		}
+		return nil, err
+	}
+	if len(b) == 0 {
+		return st, nil
+	}
+	var sf stateFile
+	if err := json.Unmarshal(b, &sf); err != nil {
+		return nil, fmt.Errorf("parse state %s: %w", path, err)
+	}
+	if sf.Cache != nil {
+		st.cache.loadData(sf.Cache)
+	}
+	if sf.Stats != nil {
+		st.stats.loadData(sf.Stats)
+	}
+	return st, nil
+}
+
+// Path returns the backing file path.
+func (s *StateStore) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// Cache returns the IPCache backed by this unified state file.
+func (s *StateStore) Cache() *IPCache {
+	if s == nil {
+		return nil
+	}
+	return s.cache
+}
+
+// Stats returns the Stats ledger backed by this unified state file.
+func (s *StateStore) Stats() *Stats {
+	if s == nil {
+		return nil
+	}
+	return s.stats
+}
+
+// Save atomically writes both the IP cache and statistics to the unified state
+// file with owner-only (0600) permissions.
+func (s *StateStore) Save() error {
+	if s == nil {
+		return nil
+	}
+	if s.path == "" {
+		return errors.New("state path is empty")
+	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	sf := stateFile{
+		Version:   stateVersion,
+		UpdatedAt: time.Now(),
+		Cache:     s.cache.cloneData(),
+		Stats:     s.stats.cloneData(),
+	}
+	b, err := json.MarshalIndent(&sf, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWritePrivateFile(s.path, append(b, '\n'))
+}
+
+// atomicWritePrivateFile writes data to a unique temp file in the destination
+// directory with 0600 permissions, syncs it, and atomically renames it into
+// place.
+func atomicWritePrivateFile(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	f, err := os.CreateTemp(dir, ".antiwall-state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	var renameErr error
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		attempts = 4
+	}
+	for i := 0; i < attempts; i++ {
+		if renameErr = os.Rename(tmpName, path); renameErr == nil {
+			return nil
+		}
+		if i+1 < attempts {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	_ = os.Remove(tmpName)
+	return renameErr
+}

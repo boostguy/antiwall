@@ -1,0 +1,577 @@
+package aaw
+
+import (
+	"context"
+	"embed"
+	"fmt"
+	"html/template"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed web/index.html web/logs.html
+var webTemplatesFS embed.FS
+
+// WebConfig configures the local stats, settings, curl test, and memory logs UI.
+type WebConfig struct {
+	Addr       string
+	Proxy      *SOCKSServer
+	Resolver   *ResolverCache
+	Stats      *Stats
+	Logs       *MemLog
+	PolicyMode PolicyMode
+	Upstream   string
+	StateFile       string
+	AutoUpdate      bool
+	HideSystemProxy bool
+	CacheTTL        time.Duration
+	DNSServers []string
+	SOCKSHost  string
+	SOCKSPort  int
+}
+
+// WebServer serves the plain HTML stats/settings/test page at / (and /stats)
+// and in-memory logs at /logs.
+type WebServer struct {
+	cfg     WebConfig
+	proxyMu sync.RWMutex
+	proxy   *SOCKSServer
+	mux     *http.ServeMux
+	srv     *http.Server
+	ln      net.Listener
+}
+
+func NewWebServer(cfg WebConfig) *WebServer {
+	if cfg.Addr == "" {
+		cfg.Addr = "127.0.0.1:8080"
+	}
+	if cfg.SOCKSPort <= 0 {
+		cfg.SOCKSPort = 1080
+	}
+	if cfg.SOCKSHost == "" {
+		cfg.SOCKSHost = "127.0.0.1"
+	}
+	w := &WebServer{cfg: cfg, proxy: cfg.Proxy}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", w.statsPlain)
+	mux.HandleFunc("/stats", w.statsPlain)
+	mux.HandleFunc("/logs", w.logsPlain)
+	mux.HandleFunc("/logs/clear", w.clearLogs)
+	mux.HandleFunc("/test", w.test)
+	mux.HandleFunc("/wifi", w.wifi)
+	mux.HandleFunc("/stats/reset", w.resetStats)
+	mux.HandleFunc("/cache/clear", w.clearCache)
+	mux.HandleFunc("/settings/policy", w.updatePolicy)
+	mux.HandleFunc("/settings/ss", w.updateSS)
+	mux.HandleFunc("/settings/listen", w.updateListen)
+	w.mux = mux
+	w.srv = &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	return w
+}
+
+// SetProxy attaches the live SOCKSServer so / displays live runtime settings
+// and can dynamically switch policy or start/stop Shadowsocks.
+func (w *WebServer) SetProxy(s *SOCKSServer) {
+	w.proxyMu.Lock()
+	w.proxy = s
+	w.proxyMu.Unlock()
+}
+
+func (w *WebServer) liveProxy() *SOCKSServer {
+	w.proxyMu.RLock()
+	defer w.proxyMu.RUnlock()
+	return w.proxy
+}
+
+// Handler returns the http.Handler so the proxy listener can serve the web UI
+// directly on the same port.
+func (w *WebServer) Handler() http.Handler { return w.mux }
+
+// ListenAndServe starts the web UI on its own listener (when not shared with proxy).
+func (w *WebServer) ListenAndServe() error {
+	ln, err := net.Listen("tcp", w.cfg.Addr)
+	if err != nil {
+		return err
+	}
+	w.ln = ln
+	return w.srv.Serve(ln)
+}
+
+// Addr returns the address the web UI is listening on.
+func (w *WebServer) Addr() string {
+	if w.ln == nil {
+		return ""
+	}
+	return w.ln.Addr().String()
+}
+
+// Close stops the web UI.
+func (w *WebServer) Close() error {
+	if w.srv != nil {
+		return w.srv.Close()
+	}
+	return nil
+}
+
+// statsPlain serves the main plain HTML page at / (and /stats), combining
+// live runtime settings (with policy + SS controls), SOCKS5 curl test, and
+// live statistics counters.
+func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" && r.URL.Path != "/stats" {
+		http.NotFound(rw, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	msg := r.URL.Query().Get("msg")
+	errMsg := r.URL.Query().Get("error")
+	if errMsg == "" {
+		errMsg = r.URL.Query().Get("err")
+	}
+
+	policy := w.cfg.PolicyMode
+	if policy == "" {
+		policy = PolicyWork
+	}
+	upstream := w.cfg.Upstream
+	if upstream == "" {
+		upstream = "direct"
+	}
+	ssRunning := upstream != "direct"
+	var forcedDomains []string
+	if policy == PolicyWork {
+		forcedDomains = defaultForcedFallbackDomains
+	}
+	listenAddr := net.JoinHostPort(w.cfg.SOCKSHost, fmt.Sprint(w.cfg.SOCKSPort))
+	if p := w.liveProxy(); p != nil {
+		policy = p.PolicyMode()
+		upstream = p.UpstreamLabel()
+		ssRunning = p.UpstreamEnabled()
+		forcedDomains = p.ForcedFallbackDomains()
+		if a := p.ListenAddr(); a != "" {
+			listenAddr = a
+		}
+	}
+	localSOCKSAddr := LocalDialAddr(listenAddr)
+	_, listenPort, perr := SplitHostPortDefault(listenAddr, w.cfg.SOCKSPort)
+	if perr != nil {
+		listenPort = w.cfg.SOCKSPort
+	}
+	allowLAN := IsWildcardListenAddr(listenAddr)
+	lanAddrs := LANProxyAddrs(listenAddr)
+
+	logCount, logMax := 0, 0
+	if w.cfg.Logs != nil {
+		logCount = len(w.cfg.Logs.Lines())
+		logMax = w.cfg.Logs.MaxLines()
+	}
+	stateFile := w.cfg.StateFile
+	if stateFile == "" {
+		stateFile = "(in-memory)"
+	}
+	dnsServers := w.cfg.DNSServers
+	if len(dnsServers) == 0 {
+		dnsServers = DefaultDNSServers
+	}
+	cacheTTL := w.cfg.CacheTTL
+	if cacheTTL <= 0 {
+		cacheTTL = 10 * time.Minute
+	}
+
+	showSystemProxy := !w.cfg.HideSystemProxy && runtime.GOOS != "android"
+
+	data := struct {
+		Now             time.Time
+		SOCKSAddr       string
+		ListenAddr      string
+		LocalOption     string
+		LANOption       string
+		AllowLAN        bool
+		LANAddrs        []string
+		PolicyMode      string
+		Upstream        string
+		SSRunning       bool
+		ForcedDomains   []string
+		StateFile       string
+		AutoUpdate      bool
+		ShowSystemProxy bool
+		LogCount        int
+		LogMax          int
+		DNSServers      string
+		CacheTTL        string
+		Message         string
+		Error           string
+		Wifi            WiFiHTTPProxyStatus
+		WifiErr         string
+		Stats           StatsSnapshot
+	}{
+		Now:             time.Now(),
+		SOCKSAddr:       localSOCKSAddr,
+		ListenAddr:      listenAddr,
+		LocalOption:     net.JoinHostPort("127.0.0.1", fmt.Sprint(listenPort)),
+		LANOption:       net.JoinHostPort("0.0.0.0", fmt.Sprint(listenPort)),
+		AllowLAN:        allowLAN,
+		LANAddrs:        lanAddrs,
+		PolicyMode:      string(policy),
+		Upstream:        upstream,
+		SSRunning:       ssRunning,
+		ForcedDomains:   forcedDomains,
+		StateFile:       stateFile,
+		AutoUpdate:      w.cfg.AutoUpdate,
+		ShowSystemProxy: showSystemProxy,
+		LogCount:        logCount,
+		LogMax:          logMax,
+		DNSServers:      strings.Join(dnsServers, ", "),
+		CacheTTL:        cacheTTL.String(),
+		Message:         msg,
+		Error:           errMsg,
+	}
+	if w.cfg.Stats != nil {
+		data.Stats = w.cfg.Stats.Snapshot()
+	}
+	if showSystemProxy {
+		if st, err := WiFiHTTPProxy(); err != nil {
+			data.WifiErr = err.Error()
+		} else {
+			data.Wifi = st
+		}
+	}
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := plainStatsTemplate.Execute(rw, data); err != nil {
+		http.Error(rw, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func (w *WebServer) updatePolicy(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	mode, err := ParsePolicyMode(r.FormValue("policy"))
+	if err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	p := w.liveProxy()
+	if p == nil {
+		redirectMsg(rw, "error", "proxy server is not attached")
+		return
+	}
+	if err := p.SetPolicyMode(mode); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	redirectMsg(rw, "msg", fmt.Sprintf("policy switched to %s (applied immediately)", mode))
+}
+
+func (w *WebServer) updateSS(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	p := w.liveProxy()
+	if p == nil {
+		redirectMsg(rw, "error", "proxy server is not attached")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(r.FormValue("action")))
+	spec := strings.TrimSpace(r.FormValue("ss"))
+	if action == "stop" || spec == "" {
+		if err := p.SetUpstream(""); err != nil {
+			redirectMsg(rw, "error", err.Error())
+			return
+		}
+		redirectMsg(rw, "msg", "Shadowsocks fallback stopped (direct mode)")
+		return
+	}
+	if err := p.SetUpstream(spec); err != nil {
+		redirectMsg(rw, "error", "invalid ss link: "+err.Error())
+		return
+	}
+	redirectMsg(rw, "msg", "Shadowsocks fallback active: "+p.UpstreamLabel())
+}
+
+func (w *WebServer) updateListen(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	p := w.liveProxy()
+	if p == nil {
+		redirectMsg(rw, "error", "proxy server is not attached")
+		return
+	}
+	addr := strings.TrimSpace(r.FormValue("listen"))
+	if addr == "" {
+		redirectMsg(rw, "error", "listen address is required")
+		return
+	}
+	if err := p.SetListenAddr(addr); err != nil {
+		redirectMsg(rw, "error", "listen address: "+err.Error())
+		return
+	}
+	actual := p.ListenAddr()
+	msg := fmt.Sprintf("listen address switched to %s (applied immediately)", actual)
+	if lan := LANProxyAddrs(actual); len(lan) > 0 {
+		msg += " · Wi-Fi proxy: " + strings.Join(lan, ", ")
+	}
+	redirectMsg(rw, "msg", msg)
+}
+
+func (w *WebServer) activeLocalSOCKSAddr() string {
+	if p := w.liveProxy(); p != nil {
+		if a := p.ListenAddr(); a != "" {
+			return LocalDialAddr(a)
+		}
+	}
+	return LocalDialAddr(net.JoinHostPort(w.cfg.SOCKSHost, fmt.Sprint(w.cfg.SOCKSPort)))
+}
+
+// logsPlain serves the in-memory ring-buffer logs as a plain HTML page.
+func (w *WebServer) logsPlain(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var lines []string
+	maxLines := 0
+	if w.cfg.Logs != nil {
+		lines = w.cfg.Logs.Lines()
+		maxLines = w.cfg.Logs.MaxLines()
+	}
+	data := struct {
+		Now       time.Time
+		SOCKSAddr string
+		MaxLines  int
+		Count     int
+		Lines     []string
+	}{
+		Now:       time.Now(),
+		SOCKSAddr: net.JoinHostPort(w.cfg.SOCKSHost, fmt.Sprint(w.cfg.SOCKSPort)),
+		MaxLines:  maxLines,
+		Count:     len(lines),
+		Lines:     lines,
+	}
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := plainLogsTemplate.Execute(rw, data); err != nil {
+		http.Error(rw, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func (w *WebServer) clearLogs(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if w.cfg.Logs != nil {
+		w.cfg.Logs.Clear()
+	}
+	rw.Header().Set("Location", "/logs")
+	rw.WriteHeader(http.StatusSeeOther)
+}
+
+// webTestTimeout bounds the end-to-end "Test via SOCKS5" request.
+const webTestTimeout = 30 * time.Second
+
+// test runs the equivalent of
+//
+//	curl -x socks5h://127.0.0.1:1080 https://x.com
+//
+// from the web UI: it dials the local SOCKS5 relay, sends the hostname to it
+// (socks5h), and reports the response line, latency and size.
+func (w *WebServer) test(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	target := strings.TrimSpace(r.FormValue("target"))
+	if target == "" {
+		target = "https://x.com/"
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		redirectMsg(rw, "error", fmt.Sprintf("invalid target %q (use http:// or https://)", target))
+		return
+	}
+
+	addr := w.activeLocalSOCKSAddr()
+	proxy, err := ParseUpstreamProxy("socks5h://" + addr)
+	if err != nil {
+		redirectMsg(rw, "error", "SOCKS5 test: "+err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), webTestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", "antiwall-test/1.0")
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+				return proxy.Dial(network, address, webTestTimeout)
+			},
+			TLSHandshakeTimeout: 10 * time.Second,
+			DisableKeepAlives:   true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		redirectMsg(rw, "error", fmt.Sprintf("%s via socks5h://%s\n%v", u.Redacted(), addr, err))
+		return
+	}
+	defer resp.Body.Close()
+	n, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<20))
+	elapsed := time.Since(start)
+	if readErr != nil {
+		redirectMsg(rw, "error", fmt.Sprintf("%s via socks5h://%s\n%s\nread body: %v", u.Redacted(), addr, resp.Status, readErr))
+		return
+	}
+
+	msg := fmt.Sprintf("%s via socks5h://%s\n%s", u.Redacted(), addr, resp.Status)
+	if server := resp.Header.Get("Server"); server != "" {
+		msg += " · server: " + server
+	}
+	msg += fmt.Sprintf(" · %s · %d bytes", elapsed.Round(time.Millisecond), n)
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		redirectMsg(rw, "error", msg)
+		return
+	}
+	redirectMsg(rw, "msg", msg)
+}
+
+func (w *WebServer) wifi(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	enable := r.FormValue("action") == "on"
+	host, port, err := SplitHostPortDefault(w.activeLocalSOCKSAddr(), w.cfg.SOCKSPort)
+	if err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	if err := SetWiFiHTTPProxy(host, port, enable); err != nil {
+		redirectMsg(rw, "error", "system HTTP proxy: "+err.Error())
+		return
+	}
+	state := "disabled"
+	if enable {
+		state = fmt.Sprintf("enabled (%s:%d)", host, port)
+	}
+	redirectMsg(rw, "msg", "system HTTP/HTTPS proxy "+state)
+}
+
+func (w *WebServer) resetStats(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if w.cfg.Stats != nil {
+		if err := w.cfg.Stats.Reset(); err != nil {
+			redirectMsg(rw, "error", "reset stats: "+err.Error())
+			return
+		}
+	}
+	redirectMsg(rw, "msg", "statistics cleared")
+}
+
+func (w *WebServer) clearCache(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if w.cfg.Resolver != nil {
+		if err := w.cfg.Resolver.Cache().Clear(); err != nil {
+			redirectMsg(rw, "error", "clear cache: "+err.Error())
+			return
+		}
+	}
+	redirectMsg(rw, "msg", "IP cache cleared")
+}
+
+func redirectMsg(rw http.ResponseWriter, key, msg string) {
+	rw.Header().Set("Location", "/?"+key+"="+template.URLQueryEscaper(msg))
+	rw.WriteHeader(http.StatusSeeOther)
+}
+
+var plainStatsTemplate = template.Must(template.New("index.html").Funcs(template.FuncMap{
+	"ts": func(t time.Time) string {
+		if t.IsZero() {
+			return "never"
+		}
+		return t.Format("2006-01-02 15:04:05")
+	},
+	"avglat": func(v float64) string {
+		if v <= 0 {
+			return "-"
+		}
+		return fmt.Sprintf("%.0fms", v)
+	},
+	"bytesFmt": func(n int64) string {
+		switch {
+		case n <= 0:
+			return "0 B"
+		case n < 1024:
+			return fmt.Sprintf("%d B", n)
+		case n < 1024*1024:
+			return fmt.Sprintf("%.1f KB", float64(n)/1024)
+		case n < 1024*1024*1024:
+			return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+		default:
+			return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
+		}
+	},
+	"join": strings.Join,
+}).ParseFS(webTemplatesFS, "web/index.html"))
+
+var plainLogsTemplate = template.Must(template.New("logs.html").Funcs(template.FuncMap{
+	"ts": func(t time.Time) string {
+		if t.IsZero() {
+			return "never"
+		}
+		return t.Format("2006-01-02 15:04:05")
+	},
+}).ParseFS(webTemplatesFS, "web/logs.html"))

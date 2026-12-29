@@ -1,0 +1,13 @@
+ipcache.json
+ipcache.json.tmp
+state.json
+state.json.tmp
+stats.json
+/antiwall
+/antiwall.exe
+/antiwall.dmg
+/antiwall.app/
+app/build/
+app/libs/
+app/antiwall.apk
+app/antiwall.apk.idsig

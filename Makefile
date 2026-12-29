@@ -1,0 +1,182 @@
+.DEFAULT_GOAL := macos
+.PHONY: macos dmg win apk all test clean bump
+
+BASE_VERSION ?= 1.0
+MAC_ARCH     ?= $(shell go env GOARCH)
+MAC_DMG      := antiwall.dmg
+MAC_ICON_SRC := app/macos/icon.png
+WIN_ARCH     ?= amd64
+LDFLAGS      ?= -s -w
+
+# Android build configuration (evaluated lazily so macos/win/test don't need Android SDK)
+MIN_SDK      := 26
+TARGET_SDK   := 33
+AAR          := app/libs/antiwall.aar
+APP_OUT      := app/build
+APK          := app/antiwall.apk
+
+ANDROID_SDK   = $(or $(ANDROID_HOME),$(ANDROID_SDK_ROOT),$(HOME)/Library/Android/sdk)
+BT_VER        = $(shell ls -1 "$(ANDROID_SDK)/build-tools" 2>/dev/null | sort -V | tail -1)
+PLAT_VER      = $(shell ls -1 "$(ANDROID_SDK)/platforms" 2>/dev/null | grep -E '^android-[0-9.]+$$' | sort -V | tail -1)
+BT            = $(ANDROID_SDK)/build-tools/$(BT_VER)
+ANDROID_JAR   = $(ANDROID_SDK)/platforms/$(PLAT_VER)/android.jar
+GOPATH_BIN    = $(shell go env GOPATH)/bin
+JAVA_DIR      = $(shell if command -v javac >/dev/null 2>&1; then dirname "$$(command -v javac)"; elif [ -x "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/javac" ]; then echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin"; elif [ -x "/Applications/Android Studio.app/Contents/jre/Contents/Home/bin/javac" ]; then echo "/Applications/Android Studio.app/Contents/jre/Contents/Home/bin"; fi)
+APK_PATH      = $(GOPATH_BIN)$(if $(JAVA_DIR),:$(JAVA_DIR)):$(PATH)
+
+ANDROID_KEYSTORE      ?= $(or $(ANDROID_DEBUG_KEYSTORE),$(HOME)/.android/debug.keystore)
+ANDROID_KEYSTORE_PASS ?= android
+ANDROID_KEY_ALIAS     ?= androiddebugkey
+ANDROID_KEY_PASS      ?= $(ANDROID_KEYSTORE_PASS)
+
+GO_APP_SRCS := $(filter-out %_test.go,$(wildcard *.go mobile/*.go)) $(wildcard web/*.html) go.mod go.sum
+JAVA_SRCS   := $(wildcard app/src/v/antiwall/*.java)
+RES_SRCS    := $(shell find app/res -type f 2>/dev/null)
+
+# Increment BUILD_NUMBER once per build invocation unless BUILD_NUM is passed explicitly.
+bump:
+	@if [ -z "$(BUILD_NUM)" ]; then \
+		n=$$(tr -d '[:space:]' < BUILD_NUMBER 2>/dev/null || echo 0); \
+		n=$$((n + 1)); \
+		printf '%s\n' "$$n" > BUILD_NUMBER; \
+		echo "==> Build version: $(BASE_VERSION).$$n"; \
+	else \
+		echo "==> Build version: $(BASE_VERSION).$(BUILD_NUM)"; \
+	fi
+
+macos: bump
+	@num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
+	ver="$(BASE_VERSION).$$num"; \
+	GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath \
+		-ldflags="$(LDFLAGS) -X main.version=$$ver" \
+		-o antiwall ./cmd
+
+dmg: macos
+	@set -e; \
+	num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
+	ver="$(BASE_VERSION).$$num"; \
+	echo "==> Packaging $(MAC_DMG) (v$$ver, $(MAC_ARCH))"; \
+	dmg_root="$(APP_OUT)/dmg"; \
+	stage="$$dmg_root/stage"; \
+	app="$$stage/antiwall.app"; \
+	rm -rf "$$dmg_root" "$(MAC_DMG)"; \
+	mkdir -p "$$app/Contents/MacOS" "$$app/Contents/Resources"; \
+	cp antiwall "$$app/Contents/MacOS/antiwall"; \
+	chmod 755 "$$app/Contents/MacOS/antiwall"; \
+	if [ -f "$(MAC_ICON_SRC)" ]; then \
+		sips -s format icns "$(MAC_ICON_SRC)" --out "$$app/Contents/Resources/AppIcon.icns" >/dev/null; \
+	fi; \
+	printf '%s\n' \
+		'<?xml version="1.0" encoding="UTF-8"?>' \
+		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+		'<plist version="1.0">' \
+		'<dict>' \
+		'  <key>CFBundleDevelopmentRegion</key><string>en</string>' \
+		'  <key>CFBundleDisplayName</key><string>antiwall</string>' \
+		'  <key>CFBundleExecutable</key><string>antiwall</string>' \
+		'  <key>CFBundleIconFile</key><string>AppIcon</string>' \
+		'  <key>CFBundleIdentifier</key><string>v.antiwall</string>' \
+		'  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
+		'  <key>CFBundleName</key><string>antiwall</string>' \
+		'  <key>CFBundlePackageType</key><string>APPL</string>' \
+		'  <key>CFBundleShortVersionString</key><string>'"$$ver"'</string>' \
+		'  <key>CFBundleVersion</key><string>'"$$num"'</string>' \
+		'  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
+		'  <key>LSUIElement</key><true/>' \
+		'  <key>NSHighResolutionCapable</key><true/>' \
+		'</dict>' \
+		'</plist>' > "$$app/Contents/Info.plist"; \
+	codesign --force --deep --sign - "$$app" >/dev/null 2>&1 || true; \
+	ln -s /Applications "$$stage/Applications"; \
+	hdiutil create -quiet -volname "antiwall $$ver" -srcfolder "$$stage" -ov -format UDZO "$(MAC_DMG)"; \
+	echo "==> Done: $(MAC_DMG) ($$(du -h "$(MAC_DMG)" | awk '{print $$1}')) v$$ver"
+
+win: bump
+	@num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
+	ver="$(BASE_VERSION).$$num"; \
+	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) go build -trimpath \
+		-ldflags="$(LDFLAGS) -H=windowsgui -X main.version=$$ver" \
+		-o antiwall.exe ./cmd
+
+# Incremental Android APK pipeline:
+#   1. Go/HTML sources  -> app/libs/antiwall.aar      (only runs gomobile bind when Go/HTML changes)
+#   2. antiwall.aar     -> app/build/classes.jar + lib (only unzips when AAR changes)
+#   3. Java + classes   -> app/build/stage/classes.dex (only runs javac + d8 when Java/AAR changes)
+#   4. Manifest + stage -> app/antiwall.apk            (links version, packages, aligns, signs)
+$(AAR): $(GO_APP_SRCS)
+	@echo "==> Binding Go mobile library ($(AAR))"
+	@mkdir -p $(dir $(AAR))
+	@PATH="$(APK_PATH)" ANDROID_HOME="$(ANDROID_SDK)" ANDROID_SDK_ROOT="$(ANDROID_SDK)" \
+		gomobile bind -target=android -androidapi $(MIN_SDK) \
+		-ldflags="-s -w -checklinkname=0" \
+		-o $(AAR) ./mobile
+
+$(APP_OUT)/classes.jar: $(AAR)
+	@echo "==> Extracting AAR classes and native libraries"
+	@rm -rf $(APP_OUT)/jni $(APP_OUT)/stage/lib
+	@mkdir -p $(APP_OUT)/stage
+	@unzip -q -o $(AAR) classes.jar 'jni/*' -d $(APP_OUT)
+	@mv $(APP_OUT)/jni $(APP_OUT)/stage/lib
+	@touch $@
+
+$(APP_OUT)/stage/classes.dex: $(JAVA_SRCS) $(APP_OUT)/classes.jar
+	@echo "==> Compiling Java & converting to DEX"
+	@rm -rf $(APP_OUT)/classes $(APP_OUT)/app.jar $(APP_OUT)/stage/classes*.dex
+	@mkdir -p $(APP_OUT)/classes $(APP_OUT)/stage
+	@PATH="$(APK_PATH)" javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
+		-classpath "$(ANDROID_JAR):$(APP_OUT)/classes.jar" \
+		-d $(APP_OUT)/classes $(JAVA_SRCS)
+	@PATH="$(APK_PATH)" jar cf $(APP_OUT)/app.jar -C $(APP_OUT)/classes .
+	@"$(BT)/d8" --lib "$(ANDROID_JAR)" --min-api $(MIN_SDK) \
+		--output $(APP_OUT)/stage $(APP_OUT)/classes.jar $(APP_OUT)/app.jar
+
+$(APP_OUT)/res.zip: $(RES_SRCS)
+	@echo "==> Compiling Android resources"
+	@mkdir -p $(APP_OUT)
+	@rm -f $@
+	@"$(BT)/aapt2" compile --dir app/res -o $@
+
+apk: bump $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xml
+	@set -e; \
+	num=$${BUILD_NUM:-$$(tr -d '[:space:]' < BUILD_NUMBER)}; \
+	ver="$(BASE_VERSION).$$num"; \
+	echo "==> Packaging & signing $(APK) (v$$ver, code $$num)"; \
+	mkdir -p $(APP_OUT); \
+	rm -f $(APP_OUT)/base.apk $(APP_OUT)/aligned.apk; \
+	"$(BT)/aapt2" link \
+		-o $(APP_OUT)/base.apk \
+		-I "$(ANDROID_JAR)" \
+		--manifest app/AndroidManifest.xml \
+		--min-sdk-version $(MIN_SDK) \
+		--target-sdk-version $(TARGET_SDK) \
+		--version-code "$$num" \
+		--version-name "$$ver" \
+		$(APP_OUT)/res.zip; \
+	(cd $(APP_OUT)/stage && zip -q -0 -X ../base.apk classes*.dex && zip -q -r -X ../base.apk lib); \
+	"$(BT)/zipalign" -f 4 $(APP_OUT)/base.apk $(APP_OUT)/aligned.apk; \
+	ks="$(ANDROID_KEYSTORE)"; \
+	if [ ! -f "$$ks" ]; then \
+		mkdir -p "$$(dirname "$$ks")"; \
+		PATH="$(APK_PATH)" keytool -genkeypair -keystore "$$ks" \
+			-storepass "$(ANDROID_KEYSTORE_PASS)" \
+			-alias "$(ANDROID_KEY_ALIAS)" -keypass "$(ANDROID_KEY_PASS)" \
+			-dname "CN=Android Debug,O=Android,C=US" \
+			-keyalg RSA -keysize 2048 -validity 10000; \
+	fi; \
+	rm -f $(APK).idsig; \
+	PATH="$(APK_PATH)" "$(BT)/apksigner" sign --ks "$$ks" \
+		--ks-key-alias "$(ANDROID_KEY_ALIAS)" \
+		--ks-pass "pass:$(ANDROID_KEYSTORE_PASS)" \
+		--key-pass "pass:$(ANDROID_KEY_PASS)" \
+		--v4-signing-enabled false \
+		--out $(APK) $(APP_OUT)/aligned.apk; \
+	PATH="$(APK_PATH)" "$(BT)/apksigner" verify --print-certs $(APK) >/dev/null; \
+	echo "==> Done: $(APK) ($$(du -h $(APK) | awk '{print $$1}')) v$$ver"
+
+all: macos win apk
+
+test:
+	go test -race ./...
+
+clean:
+	rm -rf antiwall antiwall.exe $(MAC_DMG) $(APP_OUT) app/libs $(APK) $(APK).idsig

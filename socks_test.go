@@ -1,0 +1,239 @@
+package aaw
+
+import (
+	"bytes"
+	"path/filepath"
+	"regexp"
+	"testing"
+	"time"
+)
+
+func TestLogOutcomeFormat(t *testing.T) {
+	var buf bytes.Buffer
+	s := NewSOCKSServer(SOCKSConfig{LogWriter: &buf})
+
+	s.logOutcomeMode(ModeBreak, "x.com", relayPolicyFor("x.com"), "162.159.140.229", 50*time.Millisecond, true,
+		"tls-frag-sni via 162.159.140.229:443")
+
+	want := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} socks: x\.com x-web reached, done \(tls-frag-sni via 162\.159\.140\.229:443\)\n$`)
+	if !want.MatchString(buf.String()) {
+		t.Fatalf("log line = %q", buf.String())
+	}
+}
+
+func TestParsePolicyModeAndForcedFallback(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want PolicyMode
+	}{
+		{"", PolicyWork},
+		{"1", PolicyWork},
+		{"work", PolicyWork},
+		{"WORK", PolicyWork},
+		{"2", PolicyNone},
+		{"none", PolicyNone},
+		{"NONE", PolicyNone},
+	} {
+		got, err := ParsePolicyMode(tc.in)
+		if err != nil {
+			t.Fatalf("ParsePolicyMode(%q): %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Errorf("ParsePolicyMode(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if _, err := ParsePolicyMode("3"); err == nil {
+		t.Fatalf("ParsePolicyMode(3) should fail")
+	}
+
+	sWork := NewSOCKSServer(SOCKSConfig{PolicyMode: PolicyWork, Quiet: true})
+	for _, host := range []string{
+		"api.openai.com",
+		"claude.ai",
+		"daily-cloudcode-pa.googleapis.com",
+		"cloudcode-pa.googleapis.com",
+		"aicode.googleapis.com",
+		"jetski-webchannel.googleapis.com",
+		"antigravity.google",
+		"aiplatform.googleapis.com",
+		"oauth2.googleapis.com",
+	} {
+		if !sWork.isForcedFallback(host) {
+			t.Fatalf("PolicyWork should force fallback for %s", host)
+		}
+	}
+	if sWork.isForcedFallback("www.google.com") || sWork.isForcedFallback("x.com") {
+		t.Fatalf("PolicyWork should NOT force fallback for google.com / x.com")
+	}
+
+	sNone := NewSOCKSServer(SOCKSConfig{PolicyMode: PolicyNone, Quiet: true})
+	if sNone.isForcedFallback("api.openai.com") || sNone.isForcedFallback("claude.ai") {
+		t.Fatalf("PolicyNone must NOT force fallback for any domain")
+	}
+}
+
+func TestIsXDomain(t *testing.T) {
+	for _, host := range []string{"x.com", "www.x.com", "api.x.com", "twitter.com", "t.co", "pbs.twimg.com"} {
+		if !IsXDomain(host) {
+			t.Errorf("IsXDomain(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{"google.com", "youtube.com", "notx.com", "x.com.evil.example"} {
+		if IsXDomain(host) {
+			t.Errorf("IsXDomain(%q) = true, want false", host)
+		}
+	}
+}
+
+func TestDirectBypassTarget(t *testing.T) {
+	focus := []string{"google.com", "x.com"}
+	for _, host := range []string{"baidu.com", "www.zhihu.com", "api.bilibili.com", "news.sina.com.cn", "127.0.0.1", "192.168.1.1"} {
+		if !isDirectBypassTarget(host, focus) {
+			t.Errorf("isDirectBypassTarget(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{"www.google.com", "x.com", "gfw.report", "github.com"} {
+		if isDirectBypassTarget(host, focus) {
+			t.Errorf("isDirectBypassTarget(%q) = true, want false", host)
+		}
+	}
+}
+
+func TestStatsModeGroupingBytesAndLatency(t *testing.T) {
+	st, err := OpenStats(filepath.Join(t.TempDir(), "stats.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.RecordVisitMode(ModeBypass, "www.baidu.com", "bypass-direct", "direct", "110.242.68.66", true, 20*time.Millisecond, "")
+	st.RecordTraffic(ModeBypass, "www.baidu.com", "bypass-direct", "direct", "110.242.68.66", 120, 480)
+
+	st.RecordVisitMode(ModeBreak, "www.google.com", "google-web", "direct", "142.251.153.2", true, 150*time.Millisecond, "")
+	st.RecordTraffic(ModeBreak, "www.google.com", "google-web", "direct", "142.251.153.2", 300, 1700)
+
+	st.RecordVisitMode(ModeFallback, "x.com", "default-frag", "upstream socks5://127.0.0.1:12334", "x.com:443", true, 400*time.Millisecond, "")
+	st.RecordTraffic(ModeFallback, "x.com", "default-frag", "upstream socks5://127.0.0.1:12334", "x.com:443", 500, 2500)
+
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := OpenStats(st.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := reloaded.Snapshot()
+	if len(snap.Groups) != 3 {
+		t.Fatalf("len(Groups) = %d, want 3", len(snap.Groups))
+	}
+	byMode := map[ConnectMode]ModeGroupSnapshot{}
+	for _, g := range snap.Groups {
+		byMode[g.Mode] = g
+	}
+	if byMode[ModeBreak].Summary.ReqBytes != 300 || byMode[ModeBreak].Summary.RespBytes != 1700 {
+		t.Fatalf("break bytes = (%d, %d), want (300, 1700)", byMode[ModeBreak].Summary.ReqBytes, byMode[ModeBreak].Summary.RespBytes)
+	}
+	if byMode[ModeBreak].Summary.AvgLatencyMs() != 150 {
+		t.Fatalf("break avg latency = %.1f, want 150", byMode[ModeBreak].Summary.AvgLatencyMs())
+	}
+	if byMode[ModeFallback].Summary.Visits != 1 || len(byMode[ModeFallback].Upstreams) != 1 {
+		t.Fatalf("fallback group = %+v", byMode[ModeFallback])
+	}
+	foundIPDomain := false
+	for _, ipr := range snap.IPs {
+		if ipr.Name == "142.251.153.2" && len(ipr.Domains) == 1 && ipr.Domains[0] == "www.google.com" {
+			foundIPDomain = true
+		}
+	}
+	if !foundIPDomain {
+		t.Fatalf("reloaded IP snapshot missing domain mapping for 142.251.153.2: %+v", snap.IPs)
+	}
+}
+
+func TestGoogleVideoRouting(t *testing.T) {
+	gvHost := "rr5---sn-oji3bc-5j.googlevideo.com"
+	if !IsGoogleVideoDomain(gvHost) {
+		t.Fatalf("IsGoogleVideoDomain(%q) = false, want true", gvHost)
+	}
+	if IsGoogleEdgeDomain(gvHost) {
+		t.Fatalf("IsGoogleEdgeDomain(%q) = true, want false (must not use GFE seeds)", gvHost)
+	}
+	if pol := relayPolicyFor(gvHost); pol.Name != "youtube-video" {
+		t.Fatalf("relayPolicyFor(%q) = %q, want youtube-video", gvHost, pol.Name)
+	}
+
+	// Without DNS/cache, arbitrary rr*---sn-* clusters must not be hijacked to
+	// GFE seeds or unrelated GGC clusters (which return HTTP 400 on SABR POST).
+	s := NewSOCKSServer(SOCKSConfig{
+		Seeds: []string{"142.251.153.2"},
+		Quiet: true,
+	})
+	if ips := s.resolveFocus(gvHost); len(ips) != 0 {
+		t.Fatalf("resolveFocus(%q) without DNS/cache = %v, want empty (no cross-cluster hijack)", gvHost, ips)
+	}
+
+	// With resolved cluster IPs in cache, resolveFocus returns the cluster's own
+	// Google IPs (preferring IPv6 when available) and never injects GFE seeds.
+	rc, err := OpenResolverCache(CacheConfig{
+		CacheFile: filepath.Join(t.TempDir(), "ipcache.json"),
+		TTL:       10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	rc.Cache().SetResolved(gvHost, []string{"74.125.164.170", "2404:6800:4005:a::a"}, now)
+	rc.Cache().Mark(gvHost, "74.125.164.170", IPReachable, 40*time.Millisecond, "", now)
+	rc.Cache().Mark(gvHost, "2404:6800:4005:a::a", IPReachable, 120*time.Millisecond, "", now)
+	s2 := NewSOCKSServer(SOCKSConfig{
+		Resolver: rc,
+		Seeds:    []string{"142.251.153.2"},
+		CacheTTL: 10 * time.Minute,
+		Quiet:    true,
+	})
+	ips := s2.resolveFocus(gvHost)
+	if len(ips) == 0 {
+		t.Fatalf("resolveFocus(%q) with cached cluster IPs returned empty", gvHost)
+	}
+	if hasGlobalIPv6() && ips[0] != "2404:6800:4005:a::a" {
+		t.Fatalf("resolveFocus(%q) = %v, want IPv6 2404:6800:4005:a::a first when IPv6 is available", gvHost, ips)
+	}
+	for _, ip := range ips {
+		if ip == "142.251.153.2" || ip == "120.232.234.67" {
+			t.Fatalf("resolveFocus(%q) must not inject unrelated seed %s: got %v", gvHost, ip, ips)
+		}
+	}
+
+	redirIPs := s.resolveFocus("redirector.googlevideo.com")
+	if len(redirIPs) == 0 || redirIPs[0] != googleVideoRedirectorSeeds[0] {
+		t.Fatalf("resolveFocus(redirector.googlevideo.com) = %v, want %s first", redirIPs, googleVideoRedirectorSeeds[0])
+	}
+}
+
+func TestBypassDomainSetAndIPCache(t *testing.T) {
+	bypassCases := []string{
+		"www.baidu.com",
+		"upos-sz-mirrorcos.bilivideo.com",
+		"api.biliapi.net",
+		"v3-web.douyinvod.com",
+		"chat.deepseek.com",
+		"restapi.amap.com",
+		"192.168.1.1",
+		"10.0.0.5",
+		"127.0.0.1",
+		"foo.cn",
+	}
+	for _, h := range bypassCases {
+		if !isDirectBypassTarget(h, defaultBlockedDomains) {
+			t.Errorf("isDirectBypassTarget(%q) = false, want true", h)
+		}
+	}
+
+	s := NewSOCKSServer(SOCKSConfig{Quiet: true})
+	s.setBypassIP("www.baidu.com", "110.242.68.66")
+	if got := s.cachedBypassIP("www.baidu.com"); got != "110.242.68.66" {
+		t.Fatalf("cachedBypassIP = %q, want 110.242.68.66", got)
+	}
+	s.deleteBypassIP("www.baidu.com")
+	if got := s.cachedBypassIP("www.baidu.com"); got != "" {
+		t.Fatalf("cachedBypassIP after delete = %q, want empty", got)
+	}
+}
