@@ -10,7 +10,7 @@ LDFLAGS      ?= -s -w
 
 # Android build configuration (evaluated lazily so macos/win/test don't need Android SDK)
 MIN_SDK      := 26
-TARGET_SDK   := 33
+TARGET_SDK   := 36
 AAR          := app/libs/antiwall.aar
 APP_OUT      := app/build
 APK          := app/antiwall.apk

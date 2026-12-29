@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.net.ProxyInfo;
 import android.net.VpnService;
 import android.os.Build;
@@ -51,7 +52,12 @@ public class AntiwallVpnService extends VpnService {
                 ? intent.getStringExtra(EXTRA_LISTEN)
                 : DEFAULT_LISTEN_ADDR;
 
-        startForeground(NOTIF_ID, buildNotification("Starting VPN..."));
+        Notification startNotif = buildNotification("Starting VPN...");
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, startNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIF_ID, startNotif);
+        }
         executor.execute(() -> startVpn(listenAddr, policy, ss));
         return START_STICKY;
     }
@@ -112,7 +118,7 @@ public class AntiwallVpnService extends VpnService {
         } catch (Exception e) {
             Log.e(TAG, "startVpn failed", e);
             Mobile.stop();
-            stopForeground(true);
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
         }
     }
@@ -120,7 +126,7 @@ public class AntiwallVpnService extends VpnService {
     private void stopVpn() {
         executor.execute(() -> {
             Mobile.stop();
-            stopForeground(true);
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
         });
     }
