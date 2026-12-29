@@ -13,3 +13,4 @@ app/antiwall.apk
 app/antiwall.apk.idsig
 *.keystore
 *.jks
+.android-sign.mk
