@@ -115,6 +115,8 @@ type SOCKSConfig struct {
 	PolicyMode PolicyMode
 	// ForcedFallbackDomains overrides defaultForcedFallbackDomains when PolicyMode == PolicyWork.
 	ForcedFallbackDomains []string
+	// CustomForcedFallback lists user-added forced-fallback domains merged with the built-in defaults.
+	CustomForcedFallback []string
 
 	// TLSStrategy optionally pins one transparent relay strategy. Empty = auto.
 	TLSStrategy TLSStrategy
@@ -127,8 +129,11 @@ type SOCKSConfig struct {
 	DNSServers []string
 	DNSTimeout time.Duration
 
-	// UpstreamProxy configures Tier-3 fallback (ss://, socks5://, http://, https://).
+	// UpstreamProxy configures the stored Tier-3 fallback link (ss://, socks5://, http://, https://).
 	UpstreamProxy string
+	// UpstreamEnabled controls whether Shadowsocks fallback starts enabled (nil defaults to true).
+	// Without UpstreamProxy configured, fallback cannot run regardless of UpstreamEnabled.
+	UpstreamEnabled *bool
 
 	// WebHandler serves local status/stats/logs pages on the same proxy port.
 	WebHandler http.Handler
@@ -163,10 +168,12 @@ type SOCKSServer struct {
 	forcedFallback []string
 	log            *log.Logger
 
-	cfgMu       sync.RWMutex
-	policyMode  PolicyMode
-	upstream    *UpstreamProxy
-	upstreamErr error
+	cfgMu           sync.RWMutex
+	policyMode      PolicyMode
+	storedUpstream  *UpstreamProxy
+	upstreamEnabled bool
+	upstreamErr     error
+	customForced    []string
 
 	upConnMu sync.Mutex
 	upConns  map[net.Conn]struct{}
@@ -224,18 +231,37 @@ func NewSOCKSServer(cfg SOCKSConfig) *SOCKSServer {
 		}
 	}
 	up, upErr := ParseUpstreamProxy(cfg.UpstreamProxy)
+	upEnabled := true
+	if cfg.UpstreamEnabled != nil {
+		upEnabled = *cfg.UpstreamEnabled
+	}
+	var customForced []string
+	seenCustom := make(map[string]struct{})
+	for _, raw := range cfg.CustomForcedFallback {
+		d, err := NormalizeDomainInput(raw)
+		if err != nil {
+			continue
+		}
+		if _, dup := seenCustom[d]; dup {
+			continue
+		}
+		seenCustom[d] = struct{}{}
+		customForced = append(customForced, d)
+	}
 	srv := &SOCKSServer{
-		cfg:            cfg,
-		focus:          append([]string(nil), cfg.FocusDomains...),
-		policyMode:     cfg.PolicyMode,
-		forcedFallback: forced,
-		log:            log.New(out, "socks: ", log.LstdFlags|log.Lmsgprefix),
-		upstream:       up,
-		upstreamErr:    upErr,
-		upConns:       make(map[net.Conn]struct{}),
-		stratCache:    make(map[string]strategyEntry),
-		bypassIPCache: make(map[string]bypassIPEntry),
-		listenSpec:    cfg.Addr,
+		cfg:             cfg,
+		focus:           append([]string(nil), cfg.FocusDomains...),
+		policyMode:      cfg.PolicyMode,
+		forcedFallback:  forced,
+		customForced:    customForced,
+		log:             log.New(out, "socks: ", log.LstdFlags|log.Lmsgprefix),
+		storedUpstream:  up,
+		upstreamEnabled: upEnabled,
+		upstreamErr:     upErr,
+		upConns:         make(map[net.Conn]struct{}),
+		stratCache:      make(map[string]strategyEntry),
+		bypassIPCache:   make(map[string]bypassIPEntry),
+		listenSpec:      cfg.Addr,
 	}
 	srv.lnCond = sync.NewCond(&srv.lnMu)
 	return srv
@@ -264,70 +290,238 @@ func (s *SOCKSServer) SetPolicyMode(mode PolicyMode) error {
 	return nil
 }
 
-// currentUpstream returns the active fallback upstream proxy (or nil when disabled).
+// currentUpstream returns the active fallback upstream proxy (or nil when
+// unconfigured or stopped).
 func (s *SOCKSServer) currentUpstream() *UpstreamProxy {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	return s.upstream
+	if !s.upstreamEnabled {
+		return nil
+	}
+	return s.storedUpstream
 }
 
 // UpstreamLabel returns the credential-redacted description of the active
-// fallback upstream ("direct" when disabled).
+// fallback upstream ("direct" when disabled or unconfigured).
 func (s *SOCKSServer) UpstreamLabel() string {
 	return s.currentUpstream().String()
 }
 
-// UpstreamSpec returns the raw upstream proxy URI (including credentials, if
-// configured) for owner-only (0600) state persistence, or "" when disabled.
+// HasStoredUpstream reports whether an SS/fallback link is stored (even if stopped).
+func (s *SOCKSServer) HasStoredUpstream() bool {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.storedUpstream != nil
+}
+
+// StoredUpstreamLabel returns the credential-redacted label of the stored
+// SS/fallback link ("" when no link is configured).
+func (s *SOCKSServer) StoredUpstreamLabel() string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.storedUpstream == nil {
+		return ""
+	}
+	return s.storedUpstream.String()
+}
+
+// UpstreamSpec returns the raw stored upstream proxy URI (including credentials,
+// if configured) for owner-only (0600) state persistence, or "" when empty.
 func (s *SOCKSServer) UpstreamSpec() string {
-	if up := s.currentUpstream(); up != nil {
-		return up.Raw
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.storedUpstream != nil {
+		return s.storedUpstream.Raw
 	}
 	return ""
 }
 
-// UpstreamEnabled reports whether a Shadowsocks/fallback upstream is active.
+// UpstreamEnabled reports whether a Shadowsocks/fallback upstream is actively running.
 func (s *SOCKSServer) UpstreamEnabled() bool {
 	return s.currentUpstream() != nil
 }
 
-// SetUpstream dynamically starts, switches, or stops (when spec == "") the
-// Shadowsocks/fallback upstream proxy. Active connections on the previous
-// upstream are closed immediately.
-func (s *SOCKSServer) SetUpstream(spec string) error {
+// SSEnabledSetting reports the persisted enabled preference (true by default;
+// Shadowsocks only actually runs when a stored link is also present).
+func (s *SOCKSServer) SSEnabledSetting() bool {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.upstreamEnabled
+}
+
+// SetUpstreamLink updates the stored Shadowsocks/fallback link.
+// Passing an empty string clears the stored link (same as ClearUpstream).
+// When setting a non-empty link, the current enabled preference is preserved
+// (which defaults to true, so setting a link after empty starts immediately).
+func (s *SOCKSServer) SetUpstreamLink(spec string) error {
 	spec = strings.TrimSpace(spec)
-	var next *UpstreamProxy
-	if spec != "" {
-		p, err := ParseUpstreamProxy(spec)
-		if err != nil {
-			return err
-		}
-		next = p
+	if spec == "" {
+		s.ClearUpstream()
+		return nil
+	}
+	next, err := ParseUpstreamProxy(spec)
+	if err != nil {
+		return err
 	}
 	s.cfgMu.Lock()
-	prev := s.upstream
-	s.upstream = next
+	wasRunning := s.storedUpstream != nil && s.upstreamEnabled
+	s.storedUpstream = next
 	s.upstreamErr = nil
+	nowRunning := s.upstreamEnabled
 	s.cfgMu.Unlock()
 
-	if prev != nil {
+	if wasRunning {
 		s.closeActiveUpstreamConns()
 	}
-	if next == nil {
-		s.log.Printf("upstream stopped (direct)")
+	if nowRunning {
+		s.log.Printf("upstream set & active -> %s", next.String())
 	} else {
-		s.log.Printf("upstream started -> %s", next.String())
+		s.log.Printf("upstream link saved (stopped) -> %s", next.String())
 	}
 	return nil
 }
 
-// ForcedFallbackDomains returns the currently active forced-fallback domains
-// (empty when PolicyMode is PolicyNone).
-func (s *SOCKSServer) ForcedFallbackDomains() []string {
-	if s.PolicyMode() != PolicyWork {
+// StartUpstream enables Shadowsocks fallback using the currently stored link.
+// Returns an error if no SS link is stored.
+func (s *SOCKSServer) StartUpstream() error {
+	s.cfgMu.Lock()
+	if s.storedUpstream == nil {
+		s.cfgMu.Unlock()
+		return fmt.Errorf("no SS link configured")
+	}
+	already := s.upstreamEnabled
+	s.upstreamEnabled = true
+	label := s.storedUpstream.String()
+	s.cfgMu.Unlock()
+	if !already {
+		s.log.Printf("upstream started -> %s", label)
+	}
+	return nil
+}
+
+// StopUpstream disables Shadowsocks fallback while keeping the stored SS link
+// intact so it can be restarted with one click.
+func (s *SOCKSServer) StopUpstream() {
+	s.cfgMu.Lock()
+	wasRunning := s.storedUpstream != nil && s.upstreamEnabled
+	s.upstreamEnabled = false
+	s.cfgMu.Unlock()
+	if wasRunning {
+		s.closeActiveUpstreamConns()
+		s.log.Printf("upstream stopped (link retained)")
+	}
+}
+
+// ClearUpstream stops Shadowsocks fallback and erases the stored SS link.
+// The enabled preference resets to true so the next configured link starts
+// automatically.
+func (s *SOCKSServer) ClearUpstream() {
+	s.cfgMu.Lock()
+	wasRunning := s.storedUpstream != nil && s.upstreamEnabled
+	hadStored := s.storedUpstream != nil
+	s.storedUpstream = nil
+	s.upstreamEnabled = true
+	s.upstreamErr = nil
+	s.cfgMu.Unlock()
+	if wasRunning {
+		s.closeActiveUpstreamConns()
+	}
+	if hadStored {
+		s.log.Printf("upstream cleared (direct)")
+	}
+}
+
+// SetUpstream sets and immediately activates spec (or stops & clears when
+// spec == ""). Active connections on any previous upstream are closed.
+func (s *SOCKSServer) SetUpstream(spec string) error {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		s.ClearUpstream()
 		return nil
 	}
+	next, err := ParseUpstreamProxy(spec)
+	if err != nil {
+		return err
+	}
+	s.cfgMu.Lock()
+	wasRunning := s.storedUpstream != nil && s.upstreamEnabled
+	s.storedUpstream = next
+	s.upstreamEnabled = true
+	s.upstreamErr = nil
+	s.cfgMu.Unlock()
+
+	if wasRunning {
+		s.closeActiveUpstreamConns()
+	}
+	s.log.Printf("upstream started -> %s", next.String())
+	return nil
+}
+
+// DefaultForcedFallbackDomains returns the built-in forced-fallback domain list.
+func (s *SOCKSServer) DefaultForcedFallbackDomains() []string {
 	return append([]string(nil), s.forcedFallback...)
+}
+
+// CustomForcedFallbackDomains returns the user-added forced-fallback domains.
+func (s *SOCKSServer) CustomForcedFallbackDomains() []string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return append([]string(nil), s.customForced...)
+}
+
+// AddForcedFallbackDomain normalizes and adds raw to the user forced-fallback list.
+func (s *SOCKSServer) AddForcedFallbackDomain(raw string) (string, error) {
+	d, err := NormalizeDomainInput(raw)
+	if err != nil {
+		return "", err
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	for _, existing := range s.forcedFallback {
+		if normalizeDomain(existing) == d {
+			return d, fmt.Errorf("%s is already in the built-in forced-fallback list", d)
+		}
+	}
+	for _, existing := range s.customForced {
+		if existing == d {
+			return d, fmt.Errorf("%s is already in the forced-fallback list", d)
+		}
+	}
+	s.customForced = append(s.customForced, d)
+	s.log.Printf("forced-fallback added: %s", d)
+	return d, nil
+}
+
+// RemoveForcedFallbackDomain removes domain from the user forced-fallback list.
+func (s *SOCKSServer) RemoveForcedFallbackDomain(raw string) bool {
+	d := normalizeDomain(raw)
+	if d == "" {
+		return false
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	for i, existing := range s.customForced {
+		if existing == d {
+			s.customForced = append(s.customForced[:i], s.customForced[i+1:]...)
+			s.log.Printf("forced-fallback removed: %s", d)
+			return true
+		}
+	}
+	return false
+}
+
+// ForcedFallbackDomains returns the currently active forced-fallback domains
+// (built-in defaults plus user-added domains; empty when PolicyMode is PolicyNone).
+func (s *SOCKSServer) ForcedFallbackDomains() []string {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.policyMode != PolicyWork {
+		return nil
+	}
+	out := make([]string, 0, len(s.forcedFallback)+len(s.customForced))
+	out = append(out, s.forcedFallback...)
+	out = append(out, s.customForced...)
+	return out
 }
 
 type trackedUpstreamConn struct {
@@ -395,7 +589,15 @@ func (s *SOCKSServer) closeActiveUpstreamConns() {
 }
 
 func (s *SOCKSServer) isForcedFallback(host string) bool {
-	return s.PolicyMode() == PolicyWork && len(s.forcedFallback) > 0 && isFocusDomain(host, s.forcedFallback)
+	s.cfgMu.RLock()
+	mode := s.policyMode
+	base := s.forcedFallback
+	custom := append([]string(nil), s.customForced...)
+	s.cfgMu.RUnlock()
+	if mode != PolicyWork {
+		return false
+	}
+	return (len(base) > 0 && isFocusDomain(host, base)) || (len(custom) > 0 && isFocusDomain(host, custom))
 }
 
 // ListenAddr returns the current active listen address (e.g. "127.0.0.1:1080"

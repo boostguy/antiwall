@@ -52,7 +52,7 @@ func main() {
 	aaw.SetStats(state.Stats())
 	defer func() { _ = state.Save() }()
 
-	policyMode, upstreamSpec, upstream, listenAddr, err := resolveStartupSettings(
+	policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, err := resolveStartupSettings(
 		state.Settings(), explicit, *policyFlag, *ssFlag, *addr,
 	)
 	if err != nil {
@@ -94,13 +94,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	activeFallback := "direct"
+	if upstream != nil && ssEnabled {
+		activeFallback = upstream.String()
+	} else if upstream != nil {
+		activeFallback = fmt.Sprintf("stopped (%s)", upstream.String())
+	}
+
 	webSrv := aaw.NewWebServer(aaw.WebConfig{
 		State:      state,
 		Resolver:   rc,
 		Stats:      state.Stats(),
 		Logs:       memLog,
 		PolicyMode: policyMode,
-		Upstream:   upstream.String(),
+		Upstream:   activeFallback,
 		StateFile:  resolvedStateFile,
 		AutoUpdate: *updateFlag,
 		CacheTTL:   cacheTTL,
@@ -120,8 +127,8 @@ func main() {
 		}
 	}
 
-	fmt.Printf("antiwall %s listening on %s (policy=%s, fallback=%s, log=%d lines, state=%s)\n",
-		version, listenAddr, policyMode, upstream.String(), *logLines, resolvedStateFile)
+	fmt.Printf("antiwall %s listening on %s (ss=%s, log=%d lines, state=%s)\n",
+		version, listenAddr, activeFallback, *logLines, resolvedStateFile)
 	if lan := aaw.LANProxyAddrs(listenAddr); len(lan) > 0 {
 		fmt.Printf("Wi-Fi / LAN proxy: %s\n", strings.Join(lan, ", "))
 	}
@@ -129,29 +136,36 @@ func main() {
 		localAddr, localAddr)
 
 	srv := aaw.NewSOCKSServer(aaw.SOCKSConfig{
-		Addr:           listenAddr,
-		Resolver:       rc,
-		Seeds:          aaw.DefaultGoogleSeeds,
-		FocusDomains:   focus,
-		PolicyMode:     policyMode,
-		DialTimeout:    5 * time.Second,
-		HelloTimeout:   3 * time.Second,
-		TLSRaceTimeout: 2500 * time.Millisecond,
-		CacheTTL:       cacheTTL,
-		DNSServers:     aaw.DefaultDNSServers,
-		DNSTimeout:     800 * time.Millisecond,
-		UpstreamProxy:  upstreamSpec,
-		WebHandler:     webSrv.Handler(),
-		LogWriter:      memLog,
+		Addr:                 listenAddr,
+		Resolver:             rc,
+		Seeds:                aaw.DefaultGoogleSeeds,
+		FocusDomains:         focus,
+		PolicyMode:           policyMode,
+		CustomForcedFallback: forcedDomains,
+		DialTimeout:          5 * time.Second,
+		HelloTimeout:         3 * time.Second,
+		TLSRaceTimeout:       2500 * time.Millisecond,
+		CacheTTL:             cacheTTL,
+		DNSServers:           aaw.DefaultDNSServers,
+		DNSTimeout:           800 * time.Millisecond,
+		UpstreamProxy:        upstreamSpec,
+		UpstreamEnabled:      aaw.BoolPtr(ssEnabled),
+		WebHandler:           webSrv.Handler(),
+		LogWriter:            memLog,
 	})
 	webSrv.SetProxy(srv)
 
 	persistLiveSettings := func() {
-		state.SetSettings(aaw.AppSettings{
-			Policy: string(srv.PolicyMode()),
-			SS:     srv.UpstreamSpec(),
-			Addr:   srv.ListenAddr(),
-		})
+		cfg := aaw.AppSettings{
+			SS:             srv.UpstreamSpec(),
+			SSEnabled:      aaw.BoolPtr(srv.SSEnabledSetting()),
+			Addr:           srv.ListenAddr(),
+			ForcedFallback: srv.CustomForcedFallbackDomains(),
+		}
+		if srv.PolicyMode() != aaw.PolicyWork {
+			cfg.Policy = string(srv.PolicyMode())
+		}
+		state.SetSettings(cfg)
 		_ = state.Save()
 	}
 	persistLiveSettings()
@@ -196,11 +210,14 @@ func main() {
 // resolveStartupSettings merges saved settings from state.json with CLI flags.
 // Any explicitly supplied CLI flag takes precedence; omitted flags fall back to
 // persisted settings from state.json (ignoring corrupt saved entries safely).
+// There is no -ss_enabled CLI flag: ss_enabled defaults to true (effective only
+// when an SS link is configured), while a saved ss_enabled=false is preserved
+// unless -ss is explicitly supplied on the command line.
 func resolveStartupSettings(
 	saved aaw.AppSettings,
 	explicit map[string]bool,
 	policyFlag, ssFlag, addrFlag string,
-) (aaw.PolicyMode, string, *aaw.UpstreamProxy, string, error) {
+) (aaw.PolicyMode, string, *aaw.UpstreamProxy, bool, string, []string, error) {
 	policyStr := policyFlag
 	if !explicit["policy"] && strings.TrimSpace(saved.Policy) != "" {
 		policyStr = saved.Policy
@@ -208,27 +225,32 @@ func resolveStartupSettings(
 	policyMode, err := aaw.ParsePolicyMode(policyStr)
 	if err != nil {
 		if explicit["policy"] {
-			return "", "", nil, "", fmt.Errorf("policy: %w", err)
+			return "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "ignoring invalid saved policy %q: %v\n", saved.Policy, err)
 		policyMode, err = aaw.ParsePolicyMode(policyFlag)
 		if err != nil {
-			return "", "", nil, "", fmt.Errorf("policy: %w", err)
+			return "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
 		}
 	}
 
 	upstreamSpec := strings.TrimSpace(ssFlag)
-	if !explicit["ss"] && strings.TrimSpace(saved.SS) != "" {
-		upstreamSpec = strings.TrimSpace(saved.SS)
+	ssEnabled := true
+	if !explicit["ss"] {
+		if strings.TrimSpace(saved.SS) != "" {
+			upstreamSpec = strings.TrimSpace(saved.SS)
+			ssEnabled = saved.IsSSEnabled()
+		}
 	}
 	upstream, err := aaw.ParseUpstreamProxy(upstreamSpec)
 	if err != nil {
 		if explicit["ss"] {
-			return "", "", nil, "", fmt.Errorf("ss: %w", err)
+			return "", "", nil, false, "", nil, fmt.Errorf("ss: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "ignoring invalid saved ss link: %v\n", err)
 		upstreamSpec = ""
 		upstream = nil
+		ssEnabled = true
 	}
 
 	listenAddr := strings.TrimSpace(addrFlag)
@@ -236,7 +258,8 @@ func resolveStartupSettings(
 		listenAddr = strings.TrimSpace(saved.Addr)
 	}
 
-	return policyMode, upstreamSpec, upstream, listenAddr, nil
+	forcedDomains := append([]string(nil), saved.ForcedFallback...)
+	return policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, nil
 }
 
 // resolveStatePath resolves the default relative state.json path cleanly when

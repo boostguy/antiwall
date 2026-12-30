@@ -68,8 +68,8 @@ func NewWebServer(cfg WebConfig) *WebServer {
 	mux.HandleFunc("/wifi", w.wifi)
 	mux.HandleFunc("/stats/reset", w.resetStats)
 	mux.HandleFunc("/cache/clear", w.clearCache)
-	mux.HandleFunc("/settings/policy", w.updatePolicy)
 	mux.HandleFunc("/settings/ss", w.updateSS)
+	mux.HandleFunc("/settings/forced", w.updateForced)
 	mux.HandleFunc("/settings/listen", w.updateListen)
 	w.mux = mux
 	w.srv = &http.Server{
@@ -142,25 +142,27 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		errMsg = r.URL.Query().Get("err")
 	}
 
-	policy := w.cfg.PolicyMode
-	if policy == "" {
-		policy = PolicyWork
-	}
 	upstream := w.cfg.Upstream
 	if upstream == "" {
 		upstream = "direct"
 	}
-	ssRunning := upstream != "direct"
-	var forcedDomains []string
-	if policy == PolicyWork {
-		forcedDomains = defaultForcedFallbackDomains
+	ssStored := ""
+	hasSS := false
+	ssRunning := upstream != "direct" && !strings.HasPrefix(upstream, "stopped")
+	if ssRunning {
+		ssStored = upstream
+		hasSS = true
 	}
+	defaultForced := defaultForcedFallbackDomains
+	var customForced []string
 	listenAddr := net.JoinHostPort(w.cfg.SOCKSHost, fmt.Sprint(w.cfg.SOCKSPort))
 	if p := w.liveProxy(); p != nil {
-		policy = p.PolicyMode()
 		upstream = p.UpstreamLabel()
+		ssStored = p.StoredUpstreamLabel()
+		hasSS = p.HasStoredUpstream()
 		ssRunning = p.UpstreamEnabled()
-		forcedDomains = p.ForcedFallbackDomains()
+		defaultForced = p.DefaultForcedFallbackDomains()
+		customForced = p.CustomForcedFallbackDomains()
 		if a := p.ListenAddr(); a != "" {
 			listenAddr = a
 		}
@@ -201,10 +203,12 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		LANOption       string
 		AllowLAN        bool
 		LANAddrs        []string
-		PolicyMode      string
 		Upstream        string
+		SSStored        string
+		HasSS           bool
 		SSRunning       bool
-		ForcedDomains   []string
+		DefaultForced   []string
+		CustomForced    []string
 		StateFile       string
 		AutoUpdate      bool
 		ShowSystemProxy bool
@@ -225,10 +229,12 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		LANOption:       net.JoinHostPort("0.0.0.0", fmt.Sprint(listenPort)),
 		AllowLAN:        allowLAN,
 		LANAddrs:        lanAddrs,
-		PolicyMode:      string(policy),
 		Upstream:        upstream,
+		SSStored:        ssStored,
+		HasSS:           hasSS,
 		SSRunning:       ssRunning,
-		ForcedDomains:   forcedDomains,
+		DefaultForced:   defaultForced,
+		CustomForced:    customForced,
 		StateFile:       stateFile,
 		AutoUpdate:      w.cfg.AutoUpdate,
 		ShowSystemProxy: showSystemProxy,
@@ -255,33 +261,6 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (w *WebServer) updatePolicy(rw http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		redirectMsg(rw, "error", err.Error())
-		return
-	}
-	mode, err := ParsePolicyMode(r.FormValue("policy"))
-	if err != nil {
-		redirectMsg(rw, "error", err.Error())
-		return
-	}
-	p := w.liveProxy()
-	if p == nil {
-		redirectMsg(rw, "error", "proxy server is not attached")
-		return
-	}
-	if err := p.SetPolicyMode(mode); err != nil {
-		redirectMsg(rw, "error", err.Error())
-		return
-	}
-	w.persistSettings(p)
-	redirectMsg(rw, "msg", fmt.Sprintf("policy switched to %s (applied immediately)", mode))
-}
-
 func (w *WebServer) updateSS(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
@@ -298,21 +277,83 @@ func (w *WebServer) updateSS(rw http.ResponseWriter, r *http.Request) {
 	}
 	action := strings.ToLower(strings.TrimSpace(r.FormValue("action")))
 	spec := strings.TrimSpace(r.FormValue("ss"))
-	if action == "stop" || spec == "" {
-		if err := p.SetUpstream(""); err != nil {
+
+	switch action {
+	case "start":
+		if err := p.StartUpstream(); err != nil {
 			redirectMsg(rw, "error", err.Error())
 			return
 		}
 		w.persistSettings(p)
-		redirectMsg(rw, "msg", "Shadowsocks fallback stopped (direct mode)")
+		redirectMsg(rw, "msg", "Shadowsocks started: "+p.UpstreamLabel())
+	case "stop":
+		p.StopUpstream()
+		w.persistSettings(p)
+		redirectMsg(rw, "msg", "Shadowsocks stopped (SS link kept)")
+	case "empty", "clear":
+		p.ClearUpstream()
+		w.persistSettings(p)
+		redirectMsg(rw, "msg", "SS link cleared (direct mode)")
+	case "set", "":
+		if spec == "" {
+			redirectMsg(rw, "error", "enter an ss:// link (or click Empty to clear)")
+			return
+		}
+		if err := p.SetUpstreamLink(spec); err != nil {
+			redirectMsg(rw, "error", "invalid ss link: "+err.Error())
+			return
+		}
+		w.persistSettings(p)
+		if p.UpstreamEnabled() {
+			redirectMsg(rw, "msg", "SS link saved & Shadowsocks running: "+p.UpstreamLabel())
+		} else {
+			redirectMsg(rw, "msg", "SS link saved (stopped): "+p.StoredUpstreamLabel())
+		}
+	default:
+		redirectMsg(rw, "error", fmt.Sprintf("unknown action %q", action))
+	}
+}
+
+func (w *WebServer) updateForced(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if err := p.SetUpstream(spec); err != nil {
-		redirectMsg(rw, "error", "invalid ss link: "+err.Error())
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
 		return
 	}
-	w.persistSettings(p)
-	redirectMsg(rw, "msg", "Shadowsocks fallback active: "+p.UpstreamLabel())
+	p := w.liveProxy()
+	if p == nil {
+		redirectMsg(rw, "error", "proxy server is not attached")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(r.FormValue("action")))
+	domain := strings.TrimSpace(r.FormValue("domain"))
+
+	switch action {
+	case "remove", "delete":
+		if p.RemoveForcedFallbackDomain(domain) {
+			w.persistSettings(p)
+			redirectMsg(rw, "msg", "removed forced-fallback domain: "+normalizeDomain(domain))
+		} else {
+			redirectMsg(rw, "error", "domain not found in custom forced-fallback list")
+		}
+	case "add", "":
+		d, err := p.AddForcedFallbackDomain(domain)
+		if err != nil {
+			redirectMsg(rw, "error", err.Error())
+			return
+		}
+		w.persistSettings(p)
+		msg := "added forced-fallback domain: " + d
+		if !p.UpstreamEnabled() {
+			msg += " (active once Shadowsocks is running)"
+		}
+		redirectMsg(rw, "msg", msg)
+	default:
+		redirectMsg(rw, "error", fmt.Sprintf("unknown action %q", action))
+	}
 }
 
 func (w *WebServer) updateListen(rw http.ResponseWriter, r *http.Request) {
@@ -351,11 +392,16 @@ func (w *WebServer) persistSettings(p *SOCKSServer) {
 	if w.cfg.State == nil || p == nil {
 		return
 	}
-	w.cfg.State.SetSettings(AppSettings{
-		Policy: string(p.PolicyMode()),
-		SS:     p.UpstreamSpec(),
-		Addr:   p.ListenAddr(),
-	})
+	cfg := AppSettings{
+		SS:             p.UpstreamSpec(),
+		SSEnabled:      BoolPtr(p.SSEnabledSetting()),
+		Addr:           p.ListenAddr(),
+		ForcedFallback: p.CustomForcedFallbackDomains(),
+	}
+	if p.PolicyMode() != PolicyWork {
+		cfg.Policy = string(p.PolicyMode())
+	}
+	w.cfg.State.SetSettings(cfg)
 	_ = w.cfg.State.Save()
 }
 

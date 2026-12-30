@@ -2,6 +2,8 @@ package aaw
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 )
 
@@ -76,6 +78,11 @@ var defaultForcedFallbackDomains = []string{
 	"t.me",
 	"discord.com",
 	"discordapp.com",
+	// Proton Mail
+	"proton.me",
+	"protonmail.com",
+	"protonmail.ch",
+	"pm.me",
 }
 
 // defaultBlockedDomains are the built-in focus domains covering X/Twitter,
@@ -156,6 +163,55 @@ func normalizeDomain(s string) string {
 	s = strings.ToLower(s)
 	s = strings.TrimSuffix(s, ".")
 	return s
+}
+
+// NormalizeDomainInput cleans user-supplied domain or URL input (e.g.
+// "https://api.example.com/v1", "*.example.com", "Example.COM:443") into a
+// canonical lowercase domain name suitable for forced-fallback matching.
+func NormalizeDomainInput(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("domain is empty")
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || u.Hostname() == "" {
+			return "", fmt.Errorf("invalid domain or URL %q", raw)
+		}
+		s = u.Hostname()
+	} else {
+		if i := strings.IndexAny(s, "/?#"); i >= 0 {
+			s = s[:i]
+		}
+		if h, _, err := net.SplitHostPort(s); err == nil {
+			s = h
+		}
+	}
+	s = strings.TrimSpace(strings.ToLower(s))
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.TrimPrefix(s, ".")
+	s = strings.TrimSuffix(s, ".")
+	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
+		return "", fmt.Errorf("invalid domain %q (expected e.g. example.com)", raw)
+	}
+	if net.ParseIP(s) != nil {
+		return "", fmt.Errorf("domain %q must be a hostname, not an IP address", raw)
+	}
+	for _, label := range strings.Split(s, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return "", fmt.Errorf("invalid domain %q", raw)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return "", fmt.Errorf("invalid domain %q", raw)
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return "", fmt.Errorf("invalid domain %q", raw)
+			}
+		}
+	}
+	return s, nil
 }
 
 func isGoogleDomain(domain string) bool {

@@ -22,8 +22,6 @@ import mobile.Mobile;
 public class AntiwallVpnService extends VpnService {
     public static final String ACTION_START = "v.antiwall.VPN_START";
     public static final String ACTION_STOP = "v.antiwall.VPN_STOP";
-    public static final String EXTRA_POLICY = "policy";
-    public static final String EXTRA_SS = "ss";
     public static final String EXTRA_LISTEN = "listen";
 
     private static final String TAG = "antiwall";
@@ -42,12 +40,6 @@ public class AntiwallVpnService extends VpnService {
             return START_NOT_STICKY;
         }
 
-        final String policy = intent != null && intent.hasExtra(EXTRA_POLICY)
-                ? intent.getStringExtra(EXTRA_POLICY)
-                : "work";
-        final String ss = intent != null && intent.hasExtra(EXTRA_SS)
-                ? intent.getStringExtra(EXTRA_SS)
-                : "";
         final String listenAddr = intent != null && intent.hasExtra(EXTRA_LISTEN)
                 ? intent.getStringExtra(EXTRA_LISTEN)
                 : DEFAULT_LISTEN_ADDR;
@@ -58,11 +50,11 @@ public class AntiwallVpnService extends VpnService {
         } else {
             startForeground(NOTIF_ID, startNotif);
         }
-        executor.execute(() -> startVpn(listenAddr, policy, ss));
+        executor.execute(() -> startVpn(listenAddr));
         return START_STICKY;
     }
 
-    private void startVpn(String listenAddr, String policy, String ss) {
+    private void startVpn(String listenAddr) {
         if (Mobile.vpnRunning()) {
             return;
         }
@@ -105,7 +97,7 @@ public class AntiwallVpnService extends VpnService {
             // Detach ownership of the TUN fd so tun2socks/fdbased closes it on Stop.
             int tunFd = pfd.detachFd();
             String statePath = getFilesDir().getAbsolutePath() + "/state.json";
-            Mobile.startVPN(tunFd, MTU, bindAddr, statePath, policy, ss);
+            Mobile.startVPN(tunFd, MTU, bindAddr, statePath);
 
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) {

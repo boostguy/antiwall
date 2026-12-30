@@ -270,6 +270,65 @@ button.danger:hover {
   background: var(--danger-hover);
   border-color: var(--danger-hover);
 }
+button:disabled,
+button.disabled {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+button:disabled:hover,
+button.disabled:hover {
+  background: var(--surface-2);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 8px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+.chip form {
+  display: inline;
+  margin: 0;
+}
+.chip button {
+  min-height: 0;
+  padding: 0 5px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.2;
+}
+.chip button:hover {
+  background: transparent;
+  color: var(--err-text);
+}
+details.builtin-list {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+details.builtin-list summary {
+  cursor: pointer;
+  user-select: none;
+}
+.builtin-domains {
+  margin-top: 6px;
+  line-height: 1.8;
+}
 .cli-hint {
   display: block;
   margin-top: 8px;
@@ -370,34 +429,69 @@ button.danger:hover {
   </td>
 </tr>
 <tr>
-  <td>Policy</td>
-  <td><code>{{.PolicyMode}}</code> <span class="muted">{{if .ForcedDomains}}({{len .ForcedDomains}} forced-fallback domains){{else}}(no forced-fallback domains){{end}}</span></td>
-  <td>
-    <form class="inline" method="post" action="/settings/policy">
-      <select name="policy" aria-label="Policy mode">
-        <option value="work"{{if eq .PolicyMode "work"}} selected{{end}}>1: work (3-tier + forced-fallback)</option>
-        <option value="none"{{if eq .PolicyMode "none"}} selected{{end}}>2: none (3-tier only)</option>
-      </select>
-      <button class="primary" type="submit">Apply</button>
-    </form>
-  </td>
-</tr>
-<tr>
-  <td>Shadowsocks (-ss)</td>
-  <td>{{if .SSRunning}}<span class="status-on"><b>running</b></span>: <code>{{.Upstream}}</code>{{else}}<span class="status-off"><b>stopped</b></span> <span class="muted">(direct)</span>{{end}}</td>
+  <td>SS Link</td>
+  <td>{{if .HasSS}}<code>{{.SSStored}}</code>{{else}}<span class="muted">not configured</span>{{end}}</td>
   <td>
     <div class="actions">
       <form class="inline grow" method="post" action="/settings/ss">
+        <input type="hidden" name="action" value="set">
         <input type="text" name="ss" placeholder="ss://method:pass@host:port" autocomplete="off" autocapitalize="off" spellcheck="false">
-        <button class="primary" type="submit">{{if .SSRunning}}Update SS{{else}}Start SS{{end}}</button>
+        <button class="primary" type="submit">Save</button>
       </form>
-      {{if .SSRunning}}
+      {{if .HasSS}}
       <form class="inline" method="post" action="/settings/ss">
-        <input type="hidden" name="action" value="stop">
-        <button class="danger" type="submit">Stop SS</button>
+        <input type="hidden" name="action" value="empty">
+        <button type="submit">Empty</button>
       </form>
       {{end}}
     </div>
+  </td>
+</tr>
+<tr>
+  <td>Shadowsocks</td>
+  <td>{{if not .HasSS}}<span class="status-off"><b>no SS link</b></span> <span class="muted">(direct 2-tier)</span>{{else if .SSRunning}}<span class="status-on"><b>running</b></span> <span class="muted">(3-tier + forced-fallback)</span>{{else}}<span class="status-off"><b>stopped</b></span> <span class="muted">(direct 2-tier)</span>{{end}}</td>
+  <td>
+    <div class="actions">
+      {{if not .HasSS}}
+      <button type="button" class="disabled" disabled>Start Shadowsocks</button>
+      {{else if .SSRunning}}
+      <form class="inline" method="post" action="/settings/ss">
+        <input type="hidden" name="action" value="stop">
+        <button class="danger" type="submit">Stop Shadowsocks</button>
+      </form>
+      {{else}}
+      <form class="inline" method="post" action="/settings/ss">
+        <input type="hidden" name="action" value="start">
+        <button class="primary" type="submit">Start Shadowsocks</button>
+      </form>
+      {{end}}
+    </div>
+  </td>
+</tr>
+<tr>
+  <td>Forced fallback</td>
+  <td>
+    <span>{{len .CustomForced}} custom</span> <span class="muted">· {{len .DefaultForced}} built-in{{if not .SSRunning}} (active when Shadowsocks is running){{end}}</span>
+    {{if .CustomForced}}
+    <div class="chips">
+      {{range .CustomForced}}
+      <span class="chip">{{.}}<form method="post" action="/settings/forced"><input type="hidden" name="action" value="remove"><input type="hidden" name="domain" value="{{.}}"><button type="submit" title="Remove {{.}}" aria-label="Remove {{.}}">×</button></form></span>
+      {{end}}
+    </div>
+    {{end}}
+    {{if .DefaultForced}}
+    <details class="builtin-list">
+      <summary>Built-in domains ({{len .DefaultForced}})</summary>
+      <div class="builtin-domains">{{range $i, $d := .DefaultForced}}{{if $i}} {{end}}<code>{{$d}}</code>{{end}}</div>
+    </details>
+    {{end}}
+  </td>
+  <td>
+    <form class="inline grow" method="post" action="/settings/forced">
+      <input type="hidden" name="action" value="add">
+      <input type="text" name="domain" placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="primary" type="submit">Add domain</button>
+    </form>
   </td>
 </tr>
 {{if .ShowSystemProxy}}

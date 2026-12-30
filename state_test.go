@@ -104,9 +104,8 @@ func TestSettingsPersistenceViaStateAndWebUI(t *testing.T) {
 
 	const ssURI = "ss://aes-256-gcm:secret-pass@203.0.113.10:8388"
 	srv := NewSOCKSServer(SOCKSConfig{
-		Addr:       "127.0.0.1:1080",
-		PolicyMode: PolicyWork,
-		Quiet:      true,
+		Addr:  "127.0.0.1:1080",
+		Quiet: true,
 	})
 	w := NewWebServer(WebConfig{
 		Proxy: srv,
@@ -114,40 +113,37 @@ func TestSettingsPersistenceViaStateAndWebUI(t *testing.T) {
 		Stats: st.Stats(),
 	})
 
-	// 1. POST /settings/ss must apply immediately and persist to state.json.
-	form := url.Values{"ss": {ssURI}}
-	req := httptest.NewRequest(http.MethodPost, "/settings/ss", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rr := httptest.NewRecorder()
-	w.Handler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusSeeOther {
-		t.Fatalf("POST /settings/ss status = %d, want 303", rr.Code)
+	post := func(path string, vals url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(vals.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rr := httptest.NewRecorder()
+		w.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusSeeOther {
+			t.Fatalf("POST %s status = %d, want 303", path, rr.Code)
+		}
+		return rr
 	}
-	if srv.UpstreamSpec() != ssURI {
-		t.Fatalf("srv.UpstreamSpec() = %q, want %q", srv.UpstreamSpec(), ssURI)
+
+	// 1. Set SS link -> applies immediately (enabled by default) and persists to state.json.
+	post("/settings/ss", url.Values{"action": {"set"}, "ss": {ssURI}})
+	if srv.UpstreamSpec() != ssURI || !srv.UpstreamEnabled() {
+		t.Fatalf("after set: spec=%q enabled=%v", srv.UpstreamSpec(), srv.UpstreamEnabled())
 	}
-	// Redacted label must never expose the password.
 	if strings.Contains(srv.UpstreamLabel(), "secret-pass") {
 		t.Fatalf("UpstreamLabel leaked password: %q", srv.UpstreamLabel())
 	}
 
-	// 2. POST /settings/policy must persist alongside ss.
-	polForm := url.Values{"policy": {"none"}}
-	req2 := httptest.NewRequest(http.MethodPost, "/settings/policy", strings.NewReader(polForm.Encode()))
-	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rr2 := httptest.NewRecorder()
-	w.Handler().ServeHTTP(rr2, req2)
-	if rr2.Code != http.StatusSeeOther {
-		t.Fatalf("POST /settings/policy status = %d, want 303", rr2.Code)
-	}
+	// 2. Add a custom forced-fallback domain -> persists alongside SS.
+	post("/settings/forced", url.Values{"action": {"add"}, "domain": {"*.api.example.com"}})
 
 	reloaded, err := OpenState(statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := reloaded.Settings()
-	if got.SS != ssURI || got.Policy != "none" || got.Addr != "127.0.0.1:1080" {
-		t.Fatalf("reloaded settings = %+v, want ss=%q policy=none addr=127.0.0.1:1080", got, ssURI)
+	if got.SS != ssURI || !got.IsSSEnabled() || got.Addr != "127.0.0.1:1080" || len(got.ForcedFallback) != 1 || got.ForcedFallback[0] != "api.example.com" {
+		t.Fatalf("reloaded settings = %+v", got)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(statePath)
@@ -159,22 +155,36 @@ func TestSettingsPersistenceViaStateAndWebUI(t *testing.T) {
 		}
 	}
 
-	// 3. Stopping SS via Web UI must clear persisted ss while keeping policy.
-	stopForm := url.Values{"action": {"stop"}}
-	req3 := httptest.NewRequest(http.MethodPost, "/settings/ss", strings.NewReader(stopForm.Encode()))
-	req3.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rr3 := httptest.NewRecorder()
-	w.Handler().ServeHTTP(rr3, req3)
-	if rr3.Code != http.StatusSeeOther {
-		t.Fatalf("POST /settings/ss stop status = %d, want 303", rr3.Code)
-	}
-
+	// 3. Stop Shadowsocks -> sets ss_enabled=false while KEEPING stored ss link & forced domains.
+	post("/settings/ss", url.Values{"action": {"stop"}})
 	reloaded2, err := OpenState(statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got2 := reloaded2.Settings()
-	if got2.SS != "" || got2.Policy != "none" {
-		t.Fatalf("after stop SS, reloaded settings = %+v, want empty ss and policy=none", got2)
+	if got2.SS != ssURI || got2.IsSSEnabled() || len(got2.ForcedFallback) != 1 {
+		t.Fatalf("after stop SS, reloaded settings = %+v, want ss retained & ss_enabled=false", got2)
+	}
+
+	// 4. Start Shadowsocks -> re-enables using stored ss link.
+	post("/settings/ss", url.Values{"action": {"start"}})
+	reloaded3, err := OpenState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got3 := reloaded3.Settings()
+	if got3.SS != ssURI || !got3.IsSSEnabled() {
+		t.Fatalf("after start SS, reloaded settings = %+v, want ss retained & ss_enabled=true", got3)
+	}
+
+	// 5. Empty SS -> clears ss link from state.json while keeping forced domains.
+	post("/settings/ss", url.Values{"action": {"empty"}})
+	reloaded4, err := OpenState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got4 := reloaded4.Settings()
+	if got4.SS != "" || len(got4.ForcedFallback) != 1 {
+		t.Fatalf("after empty SS, reloaded settings = %+v, want empty ss & forced domain retained", got4)
 	}
 }

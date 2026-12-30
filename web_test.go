@@ -334,7 +334,7 @@ func TestWebServedOnProxyPort(t *testing.T) {
 	}
 }
 
-func TestWebDynamicPolicyAndSSStartStop(t *testing.T) {
+func TestWebDynamicSSLifecycleAndForcedFallback(t *testing.T) {
 	directBackend := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(rw, "via-direct-break")
 	}))
@@ -351,7 +351,8 @@ func TestWebDynamicPolicyAndSSStartStop(t *testing.T) {
 	ssAddr, _ := startOfficialShadowsocksServer(t, "live-secret", strings.TrimPrefix(ssBackend.URL, "https://"))
 	ssURI := "ss://aes-128-gcm:live-secret@" + ssAddr
 
-	const workHost = "api.openai.com"
+	const builtinHost = "api.openai.com"
+	const customHost = "custom-ai.example.com"
 	st, err := OpenState(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -361,15 +362,17 @@ func TestWebDynamicPolicyAndSSStartStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	rc.Cache().SetResolved(workHost, []string{directHost}, now)
-	rc.Cache().Mark(workHost, directHost, IPReachable, 5*time.Millisecond, "", now)
+	for _, h := range []string{builtinHost, customHost} {
+		rc.Cache().SetResolved(h, []string{directHost}, now)
+		rc.Cache().Mark(h, directHost, IPReachable, 5*time.Millisecond, "", now)
+	}
 
 	logs := NewMemLog(50, nil)
 	web := NewWebServer(WebConfig{
+		State:      st,
 		Resolver:   rc,
 		Stats:      st.Stats(),
 		Logs:       logs,
-		PolicyMode: PolicyNone,
 		StateFile:  st.Path(),
 		AutoUpdate: false,
 		CacheTTL:   10 * time.Minute,
@@ -381,7 +384,6 @@ func TestWebDynamicPolicyAndSSStartStop(t *testing.T) {
 	}
 	srv := NewSOCKSServer(SOCKSConfig{
 		Resolver:     rc,
-		PolicyMode:   PolicyNone,
 		CacheTTL:     10 * time.Minute,
 		DialTimeout:  2 * time.Second,
 		HelloTimeout: 2 * time.Second,
@@ -419,20 +421,20 @@ func TestWebDynamicPolicyAndSSStartStop(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return string(b)
 	}
-	doTLS := func() string {
+	doTLS := func(host string) string {
 		t.Helper()
 		c := dialProxy(t, proxyAddr)
 		defer c.Close()
-		fmt.Fprintf(c, "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n", workHost, directPort, workHost, directPort)
+		fmt.Fprintf(c, "CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n", host, directPort, host, directPort)
 		br := bufio.NewReader(c)
 		if stLine := readConnectReply(t, br); !strings.Contains(stLine, "200") {
-			t.Fatalf("CONNECT status = %q", stLine)
+			t.Fatalf("CONNECT %s status = %q", host, stLine)
 		}
-		tc := tls.Client(c, &tls.Config{ServerName: workHost, InsecureSkipVerify: true})
+		tc := tls.Client(c, &tls.Config{ServerName: host, InsecureSkipVerify: true})
 		if err := tc.Handshake(); err != nil {
-			t.Fatalf("TLS handshake: %v", err)
+			t.Fatalf("TLS handshake %s: %v", host, err)
 		}
-		fmt.Fprintf(tc, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", workHost)
+		fmt.Fprintf(tc, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host)
 		resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -442,72 +444,100 @@ func TestWebDynamicPolicyAndSSStartStop(t *testing.T) {
 		return string(body)
 	}
 
-	// 1. Initially: policy=none, ss=stopped -> settings shown on /, traffic goes direct.
+	// 1. Initially: no SS link -> gray disabled Start Shadowsocks button, no Policy row, traffic goes direct.
 	html := getRoot()
-	for _, want := range []string{"<h2>Settings</h2>", "Shadowsocks (-ss)", "stopped", "State file (-state)", "Memory log (-log)", `action="/settings/policy"`, `action="/settings/ss"`} {
+	for _, want := range []string{"<h2>Settings</h2>", "SS Link", "Shadowsocks", "Forced fallback", "not configured", `class="disabled" disabled>Start Shadowsocks`, `action="/settings/ss"`, `action="/settings/forced"`} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("initial / missing %q", want)
 		}
 	}
-	if got := doTLS(); got != "via-direct-break" {
+	if strings.Contains(html, `action="/settings/policy"`) {
+		t.Fatalf("policy row should be removed from web UI")
+	}
+	if loc := postForm("/settings/ss", url.Values{"action": {"start"}}); !strings.Contains(loc, "error=") {
+		t.Fatalf("start without SS link redirect = %q, want error=", loc)
+	}
+	if got := doTLS(builtinHost); got != "via-direct-break" {
 		t.Fatalf("initial traffic = %q, want via-direct-break", got)
 	}
 
-	// 2. Dynamically start SS via web UI -> running, password redacted, still direct under policy=none.
-	loc := postForm("/settings/ss", url.Values{"ss": {ssURI}})
+	// 2. Save SS link -> starts immediately (ss_enabled defaults to true), password redacted, built-in forced domain uses SS.
+	loc := postForm("/settings/ss", url.Values{"action": {"set"}, "ss": {ssURI}})
 	if !strings.Contains(loc, "msg=") || strings.Contains(loc, "live-secret") {
-		t.Fatalf("start SS redirect = %q", loc)
+		t.Fatalf("set SS redirect = %q", loc)
 	}
 	html = getRoot()
-	if !strings.Contains(html, "<b>running</b>") || !strings.Contains(html, ssAddr) {
-		t.Fatalf("after start SS, / missing running status: %s", html)
+	if !strings.Contains(html, "<b>running</b>") || !strings.Contains(html, ssAddr) || !strings.Contains(html, "Stop Shadowsocks") {
+		t.Fatalf("after set SS, / missing running UI state")
 	}
 	if strings.Contains(html, "live-secret") {
 		t.Fatalf("/ leaked Shadowsocks password in HTML!")
 	}
-	if got := doTLS(); got != "via-direct-break" {
-		t.Fatalf("under policy=none with SS running, traffic = %q, want via-direct-break", got)
+	if got := doTLS(builtinHost); got != "via-shadowsocks" {
+		t.Fatalf("after set SS, builtin forced host = %q, want via-shadowsocks", got)
+	}
+	if got := doTLS(customHost); got != "via-direct-break" {
+		t.Fatalf("before adding custom host, traffic = %q, want via-direct-break", got)
 	}
 
-	// 3. Switch policy -> work via web UI: must apply immediately to next connection!
-	loc = postForm("/settings/policy", url.Values{"policy": {"work"}})
+	// 3. Add custom domain to forced-fallback list -> immediately routes through SS; removing returns to direct.
+	loc = postForm("/settings/forced", url.Values{"action": {"add"}, "domain": {"https://Custom-AI.Example.com/v1"}})
 	if !strings.Contains(loc, "msg=") {
-		t.Fatalf("switch policy=work redirect = %q", loc)
+		t.Fatalf("add forced domain redirect = %q", loc)
 	}
-	if got := doTLS(); got != "via-shadowsocks" {
-		t.Fatalf("after switching to policy=work, traffic = %q, want via-shadowsocks", got)
+	if got := doTLS(customHost); got != "via-shadowsocks" {
+		t.Fatalf("after adding custom forced host, traffic = %q, want via-shadowsocks", got)
 	}
-
-	// 4. Switch policy -> none via web UI: must apply immediately!
-	loc = postForm("/settings/policy", url.Values{"policy": {"none"}})
+	loc = postForm("/settings/forced", url.Values{"action": {"remove"}, "domain": {customHost}})
 	if !strings.Contains(loc, "msg=") {
-		t.Fatalf("switch policy=none redirect = %q", loc)
+		t.Fatalf("remove forced domain redirect = %q", loc)
 	}
-	if got := doTLS(); got != "via-direct-break" {
-		t.Fatalf("after switching back to policy=none, traffic = %q, want via-direct-break", got)
+	if got := doTLS(customHost); got != "via-direct-break" {
+		t.Fatalf("after removing custom forced host, traffic = %q, want via-direct-break", got)
 	}
 
-	// 5. Switch back to work, then submit invalid SS URI -> error flash, existing SS stays intact.
-	_ = postForm("/settings/policy", url.Values{"policy": {"work"}})
-	loc = postForm("/settings/ss", url.Values{"ss": {"ss://DUMMY:bad@127.0.0.1:8388"}})
+	// 4. Reject invalid SS link without disrupting existing SS.
+	loc = postForm("/settings/ss", url.Values{"action": {"set"}, "ss": {"ss://DUMMY:bad@127.0.0.1:8388"}})
 	if !strings.Contains(loc, "error=") {
 		t.Fatalf("invalid SS redirect = %q, want error=", loc)
 	}
-	if got := doTLS(); got != "via-shadowsocks" {
+	if got := doTLS(builtinHost); got != "via-shadowsocks" {
 		t.Fatalf("after rejected SS update, traffic = %q, want via-shadowsocks", got)
 	}
 
-	// 6. Dynamically stop SS via web UI -> stopped immediately, traffic returns to direct.
+	// 5. Stop Shadowsocks -> direct traffic, stored SS link retained, button becomes enabled Start Shadowsocks.
 	loc = postForm("/settings/ss", url.Values{"action": {"stop"}})
 	if !strings.Contains(loc, "msg=") {
 		t.Fatalf("stop SS redirect = %q", loc)
 	}
 	html = getRoot()
-	if !strings.Contains(html, "<b>stopped</b>") {
-		t.Fatalf("after stop SS, / missing stopped status")
+	if !strings.Contains(html, "<b>stopped</b>") || !strings.Contains(html, ssAddr) || !strings.Contains(html, `value="start"`) {
+		t.Fatalf("after stop SS, / should retain stored link and show Start Shadowsocks")
 	}
-	if got := doTLS(); got != "via-direct-break" {
+	if got := doTLS(builtinHost); got != "via-direct-break" {
 		t.Fatalf("after stopping SS, traffic = %q, want via-direct-break", got)
+	}
+
+	// 6. Start Shadowsocks using stored SS link -> resumes immediately without re-submitting URI.
+	loc = postForm("/settings/ss", url.Values{"action": {"start"}})
+	if !strings.Contains(loc, "msg=") {
+		t.Fatalf("start stored SS redirect = %q", loc)
+	}
+	if got := doTLS(builtinHost); got != "via-shadowsocks" {
+		t.Fatalf("after starting stored SS, traffic = %q, want via-shadowsocks", got)
+	}
+
+	// 7. Empty SS -> stops Shadowsocks and erases stored link; Start button turns gray disabled again.
+	loc = postForm("/settings/ss", url.Values{"action": {"empty"}})
+	if !strings.Contains(loc, "msg=") {
+		t.Fatalf("empty SS redirect = %q", loc)
+	}
+	html = getRoot()
+	if !strings.Contains(html, "not configured") || !strings.Contains(html, `class="disabled" disabled>Start Shadowsocks`) {
+		t.Fatalf("after empty SS, / should show not configured and disabled Start Shadowsocks")
+	}
+	if got := doTLS(builtinHost); got != "via-direct-break" {
+		t.Fatalf("after empty SS, traffic = %q, want via-direct-break", got)
 	}
 }
 

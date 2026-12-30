@@ -21,9 +21,39 @@ const (
 // AppSettings holds persistent runtime settings stored in the owner-only (0600)
 // state.json file alongside the IP cache and statistics.
 type AppSettings struct {
-	Policy string `json:"policy,omitempty"`
-	SS     string `json:"ss,omitempty"`
-	Addr   string `json:"addr,omitempty"`
+	Policy         string   `json:"policy,omitempty"`
+	SS             string   `json:"ss,omitempty"`
+	SSEnabled      *bool    `json:"ss_enabled,omitempty"`
+	Addr           string   `json:"addr,omitempty"`
+	ForcedFallback []string `json:"forced_fallback,omitempty"`
+}
+
+// BoolPtr returns a pointer to v.
+func BoolPtr(v bool) *bool { return &v }
+
+// IsSSEnabled reports whether Shadowsocks is enabled in settings. When
+// SSEnabled is omitted (nil), it defaults to true (effective only if SS != "").
+func (a AppSettings) IsSSEnabled() bool {
+	if a.SSEnabled == nil {
+		return true
+	}
+	return *a.SSEnabled
+}
+
+func (a AppSettings) clone() AppSettings {
+	out := a
+	if a.SSEnabled != nil {
+		v := *a.SSEnabled
+		out.SSEnabled = &v
+	}
+	if len(a.ForcedFallback) > 0 {
+		out.ForcedFallback = append([]string(nil), a.ForcedFallback...)
+	}
+	return out
+}
+
+func (a AppSettings) isZero() bool {
+	return a.Policy == "" && a.SS == "" && a.SSEnabled == nil && a.Addr == "" && len(a.ForcedFallback) == 0
 }
 
 type stateFile struct {
@@ -116,7 +146,7 @@ func (s *StateStore) Settings() AppSettings {
 	}
 	s.settingsMu.RLock()
 	defer s.settingsMu.RUnlock()
-	return s.settings
+	return s.settings.clone()
 }
 
 // SetSettings updates the in-memory runtime settings. Call Save to flush to disk.
@@ -125,7 +155,7 @@ func (s *StateStore) SetSettings(cfg AppSettings) {
 		return
 	}
 	s.settingsMu.Lock()
-	s.settings = cfg
+	s.settings = cfg.clone()
 	s.settingsMu.Unlock()
 }
 
@@ -143,7 +173,7 @@ func (s *StateStore) Save() error {
 
 	var settingsPtr *AppSettings
 	cur := s.Settings()
-	if cur.Policy != "" || cur.SS != "" || cur.Addr != "" {
+	if !cur.isZero() {
 		settingsPtr = &cur
 	}
 	sf := stateFile{

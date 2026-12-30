@@ -88,7 +88,7 @@ App / Browser / Android TUN (tun2socks/v2)
 ### Download Prebuilt Binaries (Android & Windows)
 Every push to `master` automatically builds and publishes signed releases on **[GitHub Releases](https://github.com/boostguy/antiwall/releases)**:
 
-- **Android**: Download `antiwall-v1.0.<N>.apk`, install, grant VPN permission, and tap **Start VPN**. Open **Stats & Test UI** (`http://127.0.0.1:1080/`) anytime to inspect stats, switch policies, or start/stop Shadowsocks dynamically.
+- **Android**: Download `antiwall-v1.0.<N>.apk`, install, grant VPN permission, and tap **Start VPN**. Open **Stats & Test UI** (`http://127.0.0.1:1080/`) anytime to inspect stats, manage your **SS Link**, start/stop Shadowsocks, or add forced-fallback domains.
 - **Windows**: Download `antiwall-windows-amd64-v1.0.<N>.exe` and double-click it (or run it from PowerShell). It starts quietly in the Windows system tray (**Open Setting** / **Log** / **Quit**), automatically configures Windows User HTTP/HTTPS proxy (no UAC prompt required), and restores it cleanly when you click **Quit**, log off, or press `Ctrl+C`. Pass `-tray=false` to run headless without a tray icon.
 
 ### macOS / CLI Usage
@@ -97,7 +97,7 @@ Every push to `master` automatically builds and publishes signed releases on **[
 ./antiwall
 
 # With Shadowsocks AEAD fallback for hard-blocked IPs & forced-fallback domains
-./antiwall -policy work -ss "ss://method:your-password@your-server:8388"
+./antiwall -ss "ss://method:your-password@your-server:8388"
 
 # Check version
 ./antiwall -version
@@ -107,18 +107,17 @@ Every push to `master` automatically builds and publishes signed releases on **[
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `-policy` | `work` | `1` / `work` (3-tier + forced-fallback domains) or `2` / `none` (3-tier only). Can be changed live in the Web UI. |
-| `-ss` | `""` | Fallback proxy URI: `ss://method:pass@host:port` (or base64 `ss://...`) or `socks5://host:port`. Can be started, updated, or stopped live in the Web UI. |
+| `-ss` | `""` | Set stored fallback proxy URI (`ss://method:pass@host:port`, base64 `ss://...`, or `socks5://host:port`). Shadowsocks is enabled by default whenever an SS link is set and can be saved, started, stopped (retaining the link), or emptied live in the Web UI. |
 | `-update` | `true` | Auto-configure OS HTTP/HTTPS proxy (macOS Wi-Fi / Windows Internet Settings) on startup and disable on exit. |
 | `-tray` | `true` (Windows & macOS) | Show Windows system tray / macOS menu bar icon with **Open Setting**, **Log**, and **Quit** menu items (`-tray=false` disables). |
 | `-addr` | `127.0.0.1:1080` | Shared listen address for HTTP, HTTPS, SOCKS5, and Web UI (`/` and `/logs`). |
-| `-state` | `state.json` | Unified `0600` state file persisting verified IP cache and traffic/latency statistics. |
+| `-state` | `state.json` | Unified `0600` state file persisting settings (SS link, enabled state, forced-fallback domains, listen addr), verified IP cache, and traffic/latency statistics. |
 | `-log` | `500` | Maximum log lines buffered in memory for `/logs` (`0` disables buffering). |
 | `-version` | `false` | Print version (`antiwall <version>`) and exit. |
 
 ### Web UI (`http://127.0.0.1:1080/`)
 - **Stats & Telemetry**: Visits, success/failure counts, request/response bytes, and average latency grouped by **Mode** (`bypass`, `break`, `fallback`), **Domain**, **Policy**, **IP**, **Strategy**, and **Upstream**.
-- **Live Controls**: Switch `-policy` immediately, start/update/stop Shadowsocks without restarting, toggle OS proxy, clear stats or IP cache, and run a built-in SOCKS5 connectivity test.
+- **Live Controls**: Save/empty **SS Link**, toggle **Start/Stop Shadowsocks** (retaining the saved link), add/remove custom **Forced fallback** domains, toggle OS proxy, clear stats or IP cache, and run a built-in SOCKS5 connectivity test.
 - **Logs (`/logs`)**: View and clear the bounded in-memory log buffer on desktop or mobile.
 
 ---

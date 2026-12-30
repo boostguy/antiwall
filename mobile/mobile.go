@@ -29,15 +29,17 @@ var (
 )
 
 // Start launches the local SOCKS5/HTTP/web relay on addr without attaching a
-// TUN interface.
+// TUN interface, loading saved SS link, enabled state, and forced-fallback
+// domains from stateFile.
 func Start(addr, stateFile string) error {
-	return startCore(addr, stateFile, string(aaw.PolicyWork), "")
+	return startCore(addr, stateFile)
 }
 
 // StartVPN launches the local antiwall relay on addr and attaches
 // xjasonlyu/tun2socks to the Android VpnService TUN file descriptor tunFd.
+// Saved SS link, ss_enabled, and forced-fallback domains are loaded from stateFile.
 // Ownership of tunFd transfers to tun2socks (which closes it on Stop).
-func StartVPN(tunFd int, mtu int, addr, stateFile, policy, ssLink string) error {
+func StartVPN(tunFd int, mtu int, addr, stateFile string) error {
 	if tunFd < 0 {
 		return fmt.Errorf("antiwall: invalid TUN fd %d", tunFd)
 	}
@@ -45,7 +47,7 @@ func StartVPN(tunFd int, mtu int, addr, stateFile, policy, ssLink string) error 
 		mtu = 1500
 	}
 
-	if err := startCore(addr, stateFile, policy, ssLink); err != nil {
+	if err := startCore(addr, stateFile); err != nil {
 		closeFD(tunFd)
 		return err
 	}
@@ -65,22 +67,12 @@ func StartVPN(tunFd int, mtu int, addr, stateFile, policy, ssLink string) error 
 	return nil
 }
 
-func startCore(addr, stateFile, policyStr, ssLink string) error {
+func startCore(addr, stateFile string) error {
 	if addr == "" {
 		addr = defaultAddr
 	}
 	if stateFile == "" {
 		stateFile = aaw.DefaultStatePath
-	}
-
-	policyMode, err := aaw.ParsePolicyMode(policyStr)
-	if err != nil {
-		return err
-	}
-	ssLink = strings.TrimSpace(ssLink)
-	upstream, err := aaw.ParseUpstreamProxy(ssLink)
-	if err != nil {
-		return err
 	}
 
 	mu.Lock()
@@ -94,6 +86,17 @@ func startCore(addr, stateFile, policyStr, ssLink string) error {
 		return err
 	}
 	aaw.SetStats(st.Stats())
+	saved := st.Settings()
+
+	ssLink := strings.TrimSpace(saved.SS)
+	ssEnabled := saved.IsSSEnabled()
+	upstream, err := aaw.ParseUpstreamProxy(ssLink)
+	if err != nil {
+		_, _ = fmt.Fprintf(logs, "ignoring invalid saved ss link: %v\n", err)
+		ssLink = ""
+		upstream = nil
+		ssEnabled = true
+	}
 
 	const cacheTTL = 10 * time.Minute
 	rc, err := aaw.OpenResolverCache(aaw.CacheConfig{
@@ -114,36 +117,44 @@ func startCore(addr, stateFile, policyStr, ssLink string) error {
 		return err
 	}
 
+	activeUpstream := "direct"
+	if upstream != nil && ssEnabled {
+		activeUpstream = upstream.String()
+	}
+
 	w := aaw.NewWebServer(aaw.WebConfig{
-		Resolver:   rc,
-		Stats:      st.Stats(),
-		Logs:       logs,
-		PolicyMode: policyMode,
-		Upstream:   upstream.String(),
+		State:           st,
+		Resolver:        rc,
+		Stats:           st.Stats(),
+		Logs:            logs,
+		PolicyMode:      aaw.PolicyWork,
+		Upstream:        activeUpstream,
 		StateFile:       stateFile,
 		AutoUpdate:      false,
 		HideSystemProxy: true,
 		CacheTTL:        cacheTTL,
-		DNSServers: aaw.DefaultDNSServers,
-		SOCKSHost:  host,
-		SOCKSPort:  port,
+		DNSServers:      aaw.DefaultDNSServers,
+		SOCKSHost:       host,
+		SOCKSPort:       port,
 	})
 
 	s := aaw.NewSOCKSServer(aaw.SOCKSConfig{
-		Addr:           addr,
-		Resolver:       rc,
-		Seeds:          aaw.DefaultGoogleSeeds,
-		FocusDomains:   aaw.DefaultFocusDomains(),
-		PolicyMode:     policyMode,
-		DialTimeout:    5 * time.Second,
-		HelloTimeout:   3 * time.Second,
-		TLSRaceTimeout: 2500 * time.Millisecond,
-		CacheTTL:       cacheTTL,
-		DNSServers:     aaw.DefaultDNSServers,
-		DNSTimeout:     800 * time.Millisecond,
-		UpstreamProxy:  ssLink,
-		WebHandler:     w.Handler(),
-		LogWriter:      logs,
+		Addr:                 addr,
+		Resolver:             rc,
+		Seeds:                aaw.DefaultGoogleSeeds,
+		FocusDomains:         aaw.DefaultFocusDomains(),
+		PolicyMode:           aaw.PolicyWork,
+		CustomForcedFallback: saved.ForcedFallback,
+		DialTimeout:          5 * time.Second,
+		HelloTimeout:         3 * time.Second,
+		TLSRaceTimeout:       2500 * time.Millisecond,
+		CacheTTL:             cacheTTL,
+		DNSServers:           aaw.DefaultDNSServers,
+		DNSTimeout:           800 * time.Millisecond,
+		UpstreamProxy:        ssLink,
+		UpstreamEnabled:      aaw.BoolPtr(ssEnabled),
+		WebHandler:           w.Handler(),
+		LogWriter:            logs,
 	})
 	w.SetProxy(s)
 
@@ -155,16 +166,31 @@ func startCore(addr, stateFile, policyStr, ssLink string) error {
 	webSrv = w
 	listener = ln
 	state = st
+	persistLocked()
 	go func() {
 		_ = s.Serve(ln)
 	}()
 	return nil
 }
 
+func persistLocked() {
+	if state == nil || server == nil {
+		return
+	}
+	state.SetSettings(aaw.AppSettings{
+		SS:             server.UpstreamSpec(),
+		SSEnabled:      aaw.BoolPtr(server.SSEnabledSetting()),
+		Addr:           server.ListenAddr(),
+		ForcedFallback: server.CustomForcedFallbackDomains(),
+	})
+	_ = state.Save()
+}
+
 // Stop tears down tun2socks (closing the TUN fd), stops the local relay, and
 // persists state.json.
 func Stop() {
 	mu.Lock()
+	persistLocked()
 	eng := vpnEng
 	vpnEng = nil
 	srv := server
@@ -257,33 +283,13 @@ func SetListenAddr(addr string) error {
 	if srv == nil {
 		return errors.New("antiwall: not running")
 	}
-	return srv.SetListenAddr(addr)
-}
-
-// Policy returns the active routing policy ("work" or "none").
-func Policy() string {
-	mu.Lock()
-	srv := server
-	mu.Unlock()
-	if srv == nil {
-		return string(aaw.PolicyWork)
-	}
-	return string(srv.PolicyMode())
-}
-
-// SetPolicy switches the active routing policy immediately ("1"/"work" or "2"/"none").
-func SetPolicy(mode string) error {
-	pm, err := aaw.ParsePolicyMode(mode)
-	if err != nil {
+	if err := srv.SetListenAddr(addr); err != nil {
 		return err
 	}
 	mu.Lock()
-	srv := server
+	persistLocked()
 	mu.Unlock()
-	if srv == nil {
-		return errors.New("antiwall: not running")
-	}
-	return srv.SetPolicyMode(pm)
+	return nil
 }
 
 // Upstream returns the credential-redacted active fallback upstream ("direct" when off).
@@ -297,16 +303,209 @@ func Upstream() string {
 	return srv.UpstreamLabel()
 }
 
-// SetSS dynamically starts, updates, or stops (empty string) the Shadowsocks
-// fallback client while the VPN is running.
-func SetSS(link string) error {
+// HasSSLink reports whether an SS link is stored (live if running, or from stateFile).
+func HasSSLink(stateFile string) bool {
 	mu.Lock()
 	srv := server
 	mu.Unlock()
-	if srv == nil {
-		return errors.New("antiwall: not running")
+	if srv != nil {
+		return srv.HasStoredUpstream()
 	}
-	return srv.SetUpstream(link)
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(st.Settings().SS) != ""
+}
+
+// SSRunning reports whether Shadowsocks is enabled & has a stored SS link
+// (live if running, or from stateFile when stopped).
+func SSRunning(stateFile string) bool {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		return srv.UpstreamEnabled()
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return false
+	}
+	cfg := st.Settings()
+	return strings.TrimSpace(cfg.SS) != "" && cfg.IsSSEnabled()
+}
+
+// SSLabel returns the credential-redacted stored SS link, or "" when empty.
+func SSLabel(stateFile string) string {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		return srv.StoredUpstreamLabel()
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(st.Settings().SS)
+	if raw == "" {
+		return ""
+	}
+	up, err := aaw.ParseUpstreamProxy(raw)
+	if err != nil {
+		return ""
+	}
+	return up.String()
+}
+
+// SetSSLink validates and saves the SS link (applying live if running, and
+// always persisting to stateFile). Returns the redacted SS label.
+func SetSSLink(stateFile, link string) (string, error) {
+	link = strings.TrimSpace(link)
+	if link == "" {
+		return "", errors.New("SS link is empty")
+	}
+	up, err := aaw.ParseUpstreamProxy(link)
+	if err != nil {
+		return "", err
+	}
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		if err := srv.SetUpstreamLink(link); err != nil {
+			return "", err
+		}
+		mu.Lock()
+		persistLocked()
+		mu.Unlock()
+		return up.String(), nil
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return "", err
+	}
+	cfg := st.Settings()
+	cfg.SS = link
+	if cfg.SSEnabled == nil {
+		cfg.SSEnabled = aaw.BoolPtr(true)
+	}
+	st.SetSettings(cfg)
+	if err := st.Save(); err != nil {
+		return "", err
+	}
+	return up.String(), nil
+}
+
+// StartSS enables Shadowsocks using the stored SS link (live if running, and
+// persisted to stateFile). Fails if no SS link is stored.
+func StartSS(stateFile string) error {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		if err := srv.StartUpstream(); err != nil {
+			return err
+		}
+		mu.Lock()
+		persistLocked()
+		mu.Unlock()
+		return nil
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return err
+	}
+	cfg := st.Settings()
+	if strings.TrimSpace(cfg.SS) == "" {
+		return errors.New("no SS link configured")
+	}
+	cfg.SSEnabled = aaw.BoolPtr(true)
+	st.SetSettings(cfg)
+	return st.Save()
+}
+
+// StopSS stops Shadowsocks while keeping the stored SS link intact.
+func StopSS(stateFile string) error {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		srv.StopUpstream()
+		mu.Lock()
+		persistLocked()
+		mu.Unlock()
+		return nil
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return err
+	}
+	cfg := st.Settings()
+	cfg.SSEnabled = aaw.BoolPtr(false)
+	st.SetSettings(cfg)
+	return st.Save()
+}
+
+// ClearSS stops Shadowsocks and erases the stored SS link.
+func ClearSS(stateFile string) error {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		srv.ClearUpstream()
+		mu.Lock()
+		persistLocked()
+		mu.Unlock()
+		return nil
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return err
+	}
+	cfg := st.Settings()
+	cfg.SS = ""
+	cfg.SSEnabled = aaw.BoolPtr(true)
+	st.SetSettings(cfg)
+	return st.Save()
+}
+
+// AddForcedFallback adds a domain to the custom forced-fallback list, applying
+// immediately if running and persisting to stateFile.
+func AddForcedFallback(stateFile, domain string) (string, error) {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		d, err := srv.AddForcedFallbackDomain(domain)
+		if err != nil {
+			return "", err
+		}
+		mu.Lock()
+		persistLocked()
+		mu.Unlock()
+		return d, nil
+	}
+	d, err := aaw.NormalizeDomainInput(domain)
+	if err != nil {
+		return "", err
+	}
+	st, err := aaw.OpenState(stateFile)
+	if err != nil {
+		return "", err
+	}
+	cfg := st.Settings()
+	for _, existing := range cfg.ForcedFallback {
+		if existing == d {
+			return d, fmt.Errorf("%s is already in the forced-fallback list", d)
+		}
+	}
+	cfg.ForcedFallback = append(cfg.ForcedFallback, d)
+	st.SetSettings(cfg)
+	if err := st.Save(); err != nil {
+		return "", err
+	}
+	return d, nil
 }
 
 // Logs returns the most recent relay and VPN log lines.
