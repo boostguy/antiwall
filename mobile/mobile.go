@@ -1,5 +1,6 @@
-// Package mobile exposes the edgeway SOCKS5 + tun2socks VPN engine to Android.
-// It is built with `gomobile bind` and driven by the Android VPN UI in app/.
+// Package mobile exposes the edgeway SOCKS5 + tun2socks VPN engine to Android
+// and iOS. It is built with `gomobile bind` and driven by app/ (Android) and
+// ios/ (iOS SwiftUI + NEPacketTunnelProvider).
 package mobile
 
 import (
@@ -9,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/boostguy/edgeway"
@@ -20,13 +22,14 @@ const (
 )
 
 var (
-	mu       sync.Mutex
-	server   *edgeway.SOCKSServer
-	webSrv   *edgeway.WebServer
-	listener net.Listener
-	state    *edgeway.StateStore
-	vpnEng   *tunBridge
-	logs     = edgeway.NewMemLog(logLines, nil)
+	mu         sync.Mutex
+	server     *edgeway.SOCKSServer
+	webSrv     *edgeway.WebServer
+	listener   net.Listener
+	state      *edgeway.StateStore
+	vpnEng     *tunBridge
+	activeFlow atomic.Pointer[packetFlowDevice]
+	logs       = edgeway.NewMemLog(logLines, nil)
 )
 
 // Start launches the local SOCKS5/HTTP/web relay on addr without attaching a
@@ -66,6 +69,50 @@ func StartVPN(tunFd int, mtu int, addr, stateFile string) error {
 	mu.Unlock()
 	_, _ = fmt.Fprintf(logs, "vpn: tun2socks active (fd=%d, mtu=%d) -> socks5://%s (listen=%s)\n", tunFd, mtu, dialAddr, listenAddr)
 	return nil
+}
+
+// StartPacketTunnel launches the local edgeway relay on addr and attaches
+// tun2socks to an iOS NEPacketTunnelFlow via callback-based packet I/O.
+// Outbound packets are delivered to writer.WritePacket; inbound packets from
+// iOS packetFlow.readPackets should be pushed via WritePacket.
+func StartPacketTunnel(writer PacketWriter, mtu int, addr, stateFile string) error {
+	if writer == nil {
+		return errors.New("edgeway: packet writer is nil")
+	}
+	if mtu <= 0 {
+		mtu = 1500
+	}
+	applyPlatformTuning()
+
+	if err := startCore(addr, stateFile); err != nil {
+		return err
+	}
+
+	listenAddr := Addr()
+	dialAddr := edgeway.LocalDialAddr(listenAddr)
+	eng, err := startPacketFlowBridge(writer, mtu, dialAddr)
+	if err != nil {
+		Stop()
+		return fmt.Errorf("tun2socks: %w", err)
+	}
+
+	mu.Lock()
+	vpnEng = eng
+	activeFlow.Store(eng.flow)
+	mu.Unlock()
+	_, _ = fmt.Fprintf(logs, "vpn: tun2socks packet-flow active (mtu=%d) -> socks5://%s (listen=%s)\n", mtu, dialAddr, listenAddr)
+	return nil
+}
+
+// WritePacket injects a raw IPv4 or IPv6 packet from iOS NEPacketTunnelFlow
+// into the running tun2socks stack. Returns false if the tunnel is stopped or
+// the packet is invalid.
+func WritePacket(pkt []byte) bool {
+	flow := activeFlow.Load()
+	if flow == nil {
+		return false
+	}
+	return flow.PushPacket(pkt)
 }
 
 func startCore(addr, stateFile string) error {
@@ -188,11 +235,12 @@ func persistLocked() {
 	_ = state.Save()
 }
 
-// Stop tears down tun2socks (closing the TUN fd), stops the local relay, and
-// persists state.json.
+// Stop tears down tun2socks (closing the TUN fd or packet flow), stops the
+// local relay, and persists state.json.
 func Stop() {
 	mu.Lock()
 	persistLocked()
+	activeFlow.Store(nil)
 	eng := vpnEng
 	vpnEng = nil
 	srv := server

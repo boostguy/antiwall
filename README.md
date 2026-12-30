@@ -12,6 +12,7 @@ A local proxy and Android VPN that breaks through DPI censorship directly (Googl
 ## Supported OS
 
 - **Android** — System-wide `VpnService` APK (`v.edgeway`) with per-app split tunneling, embedded Web UI, and optional Wi-Fi LAN proxy sharing.
+- **iOS** — SwiftUI + `WKWebView` app and `NEPacketTunnelProvider` extension (`ios/Edgeway.xcodeproj`) backed by `Edgeway.xcframework` (`gomobile bind`) and `tun2socks` (requires a paid Apple Developer account for the Network Extensions entitlement on physical devices).
 - **macOS** — CLI binary or `.dmg` menu bar app with automatic Wi-Fi HTTP/HTTPS proxy setup and cleanup on exit.
 - **Windows** — Single `.exe` with system tray icon and zero-UAC `HKCU` system proxy integration.
 
@@ -26,7 +27,7 @@ Traffic on a single port (`127.0.0.1:1080`, multiplexing HTTP, HTTPS CONNECT, SO
    - **HTTP `Host:` splitting** for plaintext foreign HTTP requests.
 3. **Fallback** — Hard-blocked IPs and forced-fallback domains (AI services, Proton Mail, Telegram, Discord, plus custom domains) route through an embedded official [`shadowsocks/go-shadowsocks2`](https://github.com/shadowsocks/go-shadowsocks2) client when configured and started.
 
-Android VPN tunneling is powered by [`xjasonlyu/tun2socks/v2`](https://github.com/xjasonlyu/tun2socks).
+Android & iOS VPN tunneling is powered by [`xjasonlyu/tun2socks/v2`](https://github.com/xjasonlyu/tun2socks).
 
 ## Using
 
@@ -53,9 +54,13 @@ make          # macOS binary -> ./edgeway
 make dmg      # macOS menu bar app -> ./edgeway.dmg
 make win      # Windows amd64 binary -> ./edgeway.exe
 make apk      # Android arm64 APK -> ./app/edgeway.apk
+make ios      # iOS XCFramework + Edgeway.app / PacketTunnel.appex (open ios/Edgeway.xcodeproj to sign & run)
+make ios-sim  # iOS Simulator build (no signing required)
 make test     # Run unit & anti-leak tests with -race
 make release  # Bump git tag and push to trigger GitHub Release
 ```
+
+For physical iPhone/iPad deployment, set `DEVELOPMENT_TEAM` and a unique `BUNDLE_ID` in [ios/Config.xcconfig](ios/Config.xcconfig), run `make xcframework`, and open `ios/Edgeway.xcodeproj` in Xcode.
 
 ## Patches Welcome
 

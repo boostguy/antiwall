@@ -1,0 +1,13 @@
+// Signing & identifier configuration for edgeway iOS.
+// To deploy to a physical iPhone/iPad with a paid Apple Developer account:
+//   1. Set DEVELOPMENT_TEAM to your 10-character Apple Team ID.
+//   2. Change BUNDLE_ID to a unique reverse-DNS identifier you own (e.g. com.yourname.edgeway).
+//   3. Enable "App Groups" and "Network Extensions (Packet Tunnel)" for both
+//      $(BUNDLE_ID) and $(BUNDLE_ID).tunnel in Apple Developer Portal / Xcode.
+
+DEVELOPMENT_TEAM =
+BUNDLE_ID = v.edgeway
+TUNNEL_BUNDLE_ID = $(BUNDLE_ID).tunnel
+APP_GROUP_ID = group.$(BUNDLE_ID)
+MARKETING_VERSION = 1.2.3
+CURRENT_PROJECT_VERSION = 1002003

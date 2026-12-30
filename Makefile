@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := macos
-.PHONY: macos dmg win apk all test clean release
+.PHONY: macos dmg win apk xcframework ios ios-sim ios-proj all test clean release
 
 GIT_VERSION  := $(shell git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --dirty 2>/dev/null)
 VERSION      ?= $(or $(patsubst v%,%,$(GIT_VERSION)),0.0.0-dev)
@@ -37,6 +37,13 @@ ANDROID_KEY_PASS      := $(if $(ANDROID_KEY_PASS),$(ANDROID_KEY_PASS),$(ANDROID_
 GO_APP_SRCS := $(filter-out %_test.go,$(wildcard *.go mobile/*.go)) $(wildcard web/*.html) go.mod go.sum
 JAVA_SRCS   := $(wildcard app/src/v/edgeway/*.java)
 RES_SRCS    := $(shell find app/res -type f 2>/dev/null)
+
+# iOS build configuration (requires macOS + Xcode + gomobile)
+IOS_MIN_VER     := 15.0
+IOS_TARGETS     ?= ios,iossimulator
+IOS_XCFRAMEWORK := ios/Frameworks/Edgeway.xcframework
+IOS_PROJECT     := ios/Edgeway.xcodeproj
+IOS_BUILD       := ios/build
 
 macos:
 	@echo "==> Building edgeway (v$(VER_CLEAN))"
@@ -165,6 +172,45 @@ apk: $(APP_OUT)/stage/classes.dex $(APP_OUT)/res.zip app/AndroidManifest.xml
 	PATH="$(APK_PATH)" "$(BT)/apksigner" verify --print-certs $(APK) >/dev/null; \
 	echo "==> Done: $(APK) ($$(du -h $(APK) | awk '{print $$1}')) v$$ver"
 
+$(IOS_XCFRAMEWORK): $(GO_APP_SRCS)
+	@echo "==> Binding Go iOS XCFramework ($(IOS_XCFRAMEWORK))"
+	@mkdir -p $(dir $(IOS_XCFRAMEWORK)) /tmp/clang-module-cache
+	@CLANG_MODULE_CACHE_PATH=/tmp/clang-module-cache \
+		CGO_CFLAGS="-fmodules-cache-path=/tmp/clang-module-cache" \
+		PATH="$(GOPATH_BIN):$(PATH)" \
+		gomobile bind -target=$(IOS_TARGETS) -iosversion=$(IOS_MIN_VER) -trimpath \
+		-ldflags="-s -w -checklinkname=0" \
+		-o $(IOS_XCFRAMEWORK) ./mobile
+
+xcframework: $(IOS_XCFRAMEWORK)
+
+ios-proj:
+	@python3 ios/gen_xcodeproj.py
+
+ios-sim: $(IOS_XCFRAMEWORK)
+	@echo "==> Building iOS Simulator app (Edgeway.app + PacketTunnel.appex)"
+	@xcodebuild -project $(IOS_PROJECT) -scheme Edgeway -configuration Debug \
+		-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath $(IOS_BUILD)/sim \
+		CLANG_MODULE_CACHE_PATH=/tmp/clang-module-cache \
+		CODE_SIGNING_ALLOWED=NO \
+		MARKETING_VERSION="$(VER_CLEAN)" CURRENT_PROJECT_VERSION="$(VERSION_CODE)" \
+		build
+
+ios: $(IOS_XCFRAMEWORK)
+	@echo "==> Building iOS device app (Edgeway.app + PacketTunnel.appex, v$(VER_CLEAN))"
+	@SIGN_FLAG="CODE_SIGNING_ALLOWED=NO"; \
+	if grep -Eq '^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*[A-Z0-9]{10}' ios/Config.xcconfig; then \
+		SIGN_FLAG="CODE_SIGNING_ALLOWED=YES"; \
+	fi; \
+	xcodebuild -project $(IOS_PROJECT) -scheme Edgeway -configuration Release \
+		-sdk iphoneos -destination 'generic/platform=iOS' \
+		-derivedDataPath $(IOS_BUILD)/device \
+		CLANG_MODULE_CACHE_PATH=/tmp/clang-module-cache \
+		$$SIGN_FLAG \
+		MARKETING_VERSION="$(VER_CLEAN)" CURRENT_PROJECT_VERSION="$(VERSION_CODE)" \
+		build
+
 # Tag HEAD and push the tag to trigger a GitHub Release (override with TAG=v1.1.0).
 release:
 	@set -e; \
@@ -193,4 +239,4 @@ test:
 	go test -race ./...
 
 clean:
-	rm -rf edgeway edgeway.exe $(MAC_DMG) $(APP_OUT) app/libs $(APK) $(APK).idsig
+	rm -rf edgeway edgeway.exe $(MAC_DMG) $(APP_OUT) app/libs $(APK) $(APK).idsig $(IOS_BUILD) ios/Frameworks

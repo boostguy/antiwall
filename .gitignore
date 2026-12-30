@@ -17,6 +17,11 @@ app/antiwall.apk
 app/antiwall.apk.idsig
 app/edgeway.apk
 app/edgeway.apk.idsig
+ios/Frameworks/
+ios/build/
+ios/*.ipa
+ios/Edgeway.xcodeproj/xcuserdata/
+ios/Edgeway.xcodeproj/project.xcworkspace/xcuserdata/
 *.keystore
 *.jks
 .android-sign.mk

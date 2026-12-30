@@ -26,6 +26,7 @@ import (
 
 type tunBridge struct {
 	dev   device.Device
+	flow  *packetFlowDevice
 	tun   *tunnel.Tunnel
 	stack *stack.Stack
 }

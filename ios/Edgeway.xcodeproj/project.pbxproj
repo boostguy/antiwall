@@ -1,0 +1,422 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1E8242AE4D1CB29E2F0D224F /* EdgewayApp.swift */ = {isa = PBXBuildFile; fileRef = 8583A54847AF7EFA6E9112D0 /* EdgewayApp.swift */; };
+		070686B592C53CB9D2F84454 /* ContentView.swift */ = {isa = PBXBuildFile; fileRef = 361A12EA2E0E754B9F30B6D8 /* ContentView.swift */; };
+		FE289C4B92B536ED75984E47 /* VPNManager.swift */ = {isa = PBXBuildFile; fileRef = 829EEEDD70987156DD89B960 /* VPNManager.swift */; };
+		D49C759FD1D65093069763CA /* WebView.swift */ = {isa = PBXBuildFile; fileRef = 09C019C8FB37311471E02BD6 /* WebView.swift */; };
+		9D2231E61D1BAD2B812AF9CD /* SharedConfig.swift */ = {isa = PBXBuildFile; fileRef = 26B83D617662C5EE13058C22 /* SharedConfig.swift */; };
+		7AD4BD6AF8B7998F3B986201 /* PacketTunnelProvider.swift */ = {isa = PBXBuildFile; fileRef = 35FD2BB81F79A904A599D800 /* PacketTunnelProvider.swift */; };
+		0A8A89F9D2476860E9357025 /* SharedConfig.swift */ = {isa = PBXBuildFile; fileRef = 26B83D617662C5EE13058C22 /* SharedConfig.swift */; };
+		7BFC2394BB7FB31C4A85138E /* Assets.xcassets */ = {isa = PBXBuildFile; fileRef = 37BD5A4CEBE19B6B501CD6DB /* Assets.xcassets */; };
+		7F7CFE1E8575FB22C755762D /* Edgeway.xcframework */ = {isa = PBXBuildFile; fileRef = B820760926F8808E6863DB75 /* Edgeway.xcframework */; };
+		DCA0F46F6AF9A4489A599EEA /* Edgeway.xcframework */ = {isa = PBXBuildFile; fileRef = B820760926F8808E6863DB75 /* Edgeway.xcframework */; };
+		55141A9034C1142E9EEE54D9 /* NetworkExtension.framework */ = {isa = PBXBuildFile; fileRef = D1BA5686331FBACB7236EB67 /* NetworkExtension.framework */; };
+		F9626BE2B677B183F0194BB6 /* NetworkExtension.framework */ = {isa = PBXBuildFile; fileRef = D1BA5686331FBACB7236EB67 /* NetworkExtension.framework */; };
+		C78B1B27CBA01DE755B563DB /* PacketTunnel.appex */ = {isa = PBXBuildFile; fileRef = 1E8533F92F1FB30D0E762DC8 /* PacketTunnel.appex */; settings = { ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D8E432342C5BED9DEDC02A24 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 92859683433DE1136B6913DC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 16457136CA47D83C8D5838B0;
+			remoteInfo = PacketTunnel;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		8589F17BD20988283CA4B5EE /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C78B1B27CBA01DE755B563DB /* PacketTunnel.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		8583A54847AF7EFA6E9112D0 /* EdgewayApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EdgewayApp.swift"; path = "EdgewayApp/EdgewayApp.swift"; sourceTree = "<group>"; };
+		361A12EA2E0E754B9F30B6D8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ContentView.swift"; path = "EdgewayApp/ContentView.swift"; sourceTree = "<group>"; };
+		829EEEDD70987156DD89B960 /* VPNManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VPNManager.swift"; path = "EdgewayApp/VPNManager.swift"; sourceTree = "<group>"; };
+		09C019C8FB37311471E02BD6 /* WebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WebView.swift"; path = "EdgewayApp/WebView.swift"; sourceTree = "<group>"; };
+		26B83D617662C5EE13058C22 /* SharedConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SharedConfig.swift"; path = "EdgewayApp/SharedConfig.swift"; sourceTree = "<group>"; };
+		35FD2BB81F79A904A599D800 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PacketTunnelProvider.swift"; path = "PacketTunnel/PacketTunnelProvider.swift"; sourceTree = "<group>"; };
+		840587BC4978054023008BFC /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Config.xcconfig"; sourceTree = "<group>"; };
+		2E790257059E9EBE399EE70A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "EdgewayApp/Info.plist"; sourceTree = "<group>"; };
+		1E6FA8FF47A160728B83522B /* EdgewayApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = "EdgewayApp.entitlements"; path = "EdgewayApp/EdgewayApp.entitlements"; sourceTree = "<group>"; };
+		58BB9B60C4FD76E8CFA25EC6 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "PacketTunnel/Info.plist"; sourceTree = "<group>"; };
+		1C88576CBC4B9065B66A2EC0 /* PacketTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = "PacketTunnel.entitlements"; path = "PacketTunnel/PacketTunnel.entitlements"; sourceTree = "<group>"; };
+		37BD5A4CEBE19B6B501CD6DB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "EdgewayApp/Assets.xcassets"; sourceTree = "<group>"; };
+		B820760926F8808E6863DB75 /* Edgeway.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = "Edgeway.xcframework"; path = "Frameworks/Edgeway.xcframework"; sourceTree = "<group>"; };
+		D1BA5686331FBACB7236EB67 /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "NetworkExtension.framework"; path = "System/Library/Frameworks/NetworkExtension.framework"; sourceTree = SDKROOT; };
+		61F17C69DA42020C77984D0C /* Edgeway.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "Edgeway.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		1E8533F92F1FB30D0E762DC8 /* PacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; path = "PacketTunnel.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E54C1E5EF112BD4209448604 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7F7CFE1E8575FB22C755762D /* Edgeway.xcframework in Frameworks */,
+				55141A9034C1142E9EEE54D9 /* NetworkExtension.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		178D913B624B2AB57D707CC0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DCA0F46F6AF9A4489A599EEA /* Edgeway.xcframework in Frameworks */,
+				F9626BE2B677B183F0194BB6 /* NetworkExtension.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0B362882B0D80FFE06A7FC75 = {
+			isa = PBXGroup;
+			children = (
+				840587BC4978054023008BFC /* Config.xcconfig */,
+				A96DBADF7F1A3E0429E388DD /* EdgewayApp */,
+				2A165A2584DE0A115CAACA5C /* PacketTunnel */,
+				E0327B347F38DA6636DC488A /* Frameworks */,
+				04F7C5236CEBADB1EE4FC585 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A96DBADF7F1A3E0429E388DD /* EdgewayApp */ = {
+			isa = PBXGroup;
+			children = (
+				8583A54847AF7EFA6E9112D0 /* EdgewayApp.swift */,
+				361A12EA2E0E754B9F30B6D8 /* ContentView.swift */,
+				829EEEDD70987156DD89B960 /* VPNManager.swift */,
+				09C019C8FB37311471E02BD6 /* WebView.swift */,
+				26B83D617662C5EE13058C22 /* SharedConfig.swift */,
+				37BD5A4CEBE19B6B501CD6DB /* Assets.xcassets */,
+				2E790257059E9EBE399EE70A /* Info.plist */,
+				1E6FA8FF47A160728B83522B /* EdgewayApp.entitlements */,
+			);
+			name = EdgewayApp;
+			sourceTree = "<group>";
+		};
+		2A165A2584DE0A115CAACA5C /* PacketTunnel */ = {
+			isa = PBXGroup;
+			children = (
+				35FD2BB81F79A904A599D800 /* PacketTunnelProvider.swift */,
+				58BB9B60C4FD76E8CFA25EC6 /* Info.plist */,
+				1C88576CBC4B9065B66A2EC0 /* PacketTunnel.entitlements */,
+			);
+			name = PacketTunnel;
+			sourceTree = "<group>";
+		};
+		E0327B347F38DA6636DC488A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B820760926F8808E6863DB75 /* Edgeway.xcframework */,
+				D1BA5686331FBACB7236EB67 /* NetworkExtension.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		04F7C5236CEBADB1EE4FC585 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				61F17C69DA42020C77984D0C /* Edgeway.app */,
+				1E8533F92F1FB30D0E762DC8 /* PacketTunnel.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		CC3AF2978BB6C0D13461E24B /* Edgeway */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3A3D40496819F70CF9ADDAF8 /* Build configuration list for PBXNativeTarget "Edgeway" */;
+			buildPhases = (
+				5342D2DB95FB826733D7C4C2 /* Sources */,
+				E54C1E5EF112BD4209448604 /* Frameworks */,
+				3AAC261C1086C077171E98A5 /* Resources */,
+				8589F17BD20988283CA4B5EE /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				2A8BFF32BA1A9AA56E48C060 /* PBXTargetDependency */,
+			);
+			name = Edgeway;
+			productName = Edgeway;
+			productReference = 61F17C69DA42020C77984D0C /* Edgeway.app */;
+			productType = "com.apple.product-type.application";
+		};
+		16457136CA47D83C8D5838B0 /* PacketTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BE26D8EB2DF09C1B1C4947D8 /* Build configuration list for PBXNativeTarget "PacketTunnel" */;
+			buildPhases = (
+				9B8EAC2D678AC7D006A9F6BB /* Sources */,
+				178D913B624B2AB57D707CC0 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PacketTunnel;
+			productName = PacketTunnel;
+			productReference = 1E8533F92F1FB30D0E762DC8 /* PacketTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		92859683433DE1136B6913DC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+			};
+			buildConfigurationList = DC7C539CE08931C3D1446AA4 /* Build configuration list for PBXProject "Edgeway" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 0B362882B0D80FFE06A7FC75;
+			productRefGroup = 04F7C5236CEBADB1EE4FC585 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				CC3AF2978BB6C0D13461E24B /* Edgeway */,
+				16457136CA47D83C8D5838B0 /* PacketTunnel */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		3AAC261C1086C077171E98A5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7BFC2394BB7FB31C4A85138E /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5342D2DB95FB826733D7C4C2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1E8242AE4D1CB29E2F0D224F /* EdgewayApp.swift */,
+				070686B592C53CB9D2F84454 /* ContentView.swift */,
+				FE289C4B92B536ED75984E47 /* VPNManager.swift */,
+				D49C759FD1D65093069763CA /* WebView.swift */,
+				9D2231E61D1BAD2B812AF9CD /* SharedConfig.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9B8EAC2D678AC7D006A9F6BB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7AD4BD6AF8B7998F3B986201 /* PacketTunnelProvider.swift */,
+				0A8A89F9D2476860E9357025 /* SharedConfig.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		2A8BFF32BA1A9AA56E48C060 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 16457136CA47D83C8D5838B0 /* PacketTunnel */;
+			targetProxy = D8E432342C5BED9DEDC02A24 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		95F1DB36A3D80DC822DB7F17 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 840587BC4978054023008BFC /* Config.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_BITCODE = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = incremental;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		0DBE0528B6D4F24B470557AC /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 840587BC4978054023008BFC /* Config.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_BITCODE = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				VALIDATE_PRODUCT = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		40AC8559691FB2DEE94F0133 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 840587BC4978054023008BFC /* Config.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = EdgewayApp/EdgewayApp.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = EdgewayApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID)";
+				PRODUCT_MODULE_NAME = EdgewayApp;
+				PRODUCT_NAME = Edgeway;
+			};
+			name = Debug;
+		};
+		6268ABB4898CDBADD410EA38 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 840587BC4978054023008BFC /* Config.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = EdgewayApp/EdgewayApp.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = EdgewayApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID)";
+				PRODUCT_MODULE_NAME = EdgewayApp;
+				PRODUCT_NAME = Edgeway;
+			};
+			name = Release;
+		};
+		549DD13038E3A7FE376EE869 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 840587BC4978054023008BFC /* Config.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TUNNEL_BUNDLE_ID)";
+				PRODUCT_NAME = PacketTunnel;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		7A59C867F89AAC00D998CC9B /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 840587BC4978054023008BFC /* Config.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TUNNEL_BUNDLE_ID)";
+				PRODUCT_NAME = PacketTunnel;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		DC7C539CE08931C3D1446AA4 /* Build configuration list for PBXProject "Edgeway" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				95F1DB36A3D80DC822DB7F17 /* Debug */,
+				0DBE0528B6D4F24B470557AC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3A3D40496819F70CF9ADDAF8 /* Build configuration list for PBXNativeTarget "Edgeway" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				40AC8559691FB2DEE94F0133 /* Debug */,
+				6268ABB4898CDBADD410EA38 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BE26D8EB2DF09C1B1C4947D8 /* Build configuration list for PBXNativeTarget "PacketTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				549DD13038E3A7FE376EE869 /* Debug */,
+				7A59C867F89AAC00D998CC9B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 92859683433DE1136B6913DC /* Project object */;
+}
