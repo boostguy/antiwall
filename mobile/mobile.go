@@ -3,6 +3,7 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -506,6 +507,32 @@ func AddForcedFallback(stateFile, domain string) (string, error) {
 		return "", err
 	}
 	return d, nil
+}
+
+// FetchFacebookEdges probes Meta IPv4/IPv6 edge PoPs directly (bypassing the
+// VPN TUN via app exclusion), writes the detailed report to the in-memory log,
+// seeds any verified IPs into the IP cache, and returns a concise summary line.
+func FetchFacebookEdges(stateFile string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	opts := aaw.DefaultFBEdgeOptions()
+	opts.LogWriter = logs
+	rep := aaw.FindFacebookEdges(ctx, opts)
+
+	if len(rep.Edges) > 0 {
+		mu.Lock()
+		st := state
+		mu.Unlock()
+		if st != nil {
+			aaw.SeedFacebookEdgesIntoCache(st.Cache(), rep.Edges)
+		} else if stateFile != "" {
+			if st2, err := aaw.OpenState(stateFile); err == nil {
+				aaw.SeedFacebookEdgesIntoCache(st2.Cache(), rep.Edges)
+			}
+		}
+	}
+	return rep.ShortSummary()
 }
 
 // Logs returns the most recent relay and VPN log lines.

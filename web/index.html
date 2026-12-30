@@ -532,6 +532,10 @@ details.builtin-list summary {
     <button class="primary" type="submit">Test via SOCKS5</button>
   </form>
   <small class="cli-hint">CLI: <code>curl -x socks5h://{{.SOCKSAddr}} https://x.com/</code></small>
+  <form class="inline" method="post" action="/tools/fb-edges" style="margin-top: 10px;" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Scanning Facebook edges...';">
+    <button type="submit">Fetch Facebook Edge IPs</button>
+    <span class="muted">Probes Meta IPv4/IPv6 PoPs directly and logs reachable edge IPs</span>
+  </form>
 </div>
 
 <h2>Modes</h2>

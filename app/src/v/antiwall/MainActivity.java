@@ -1,10 +1,8 @@
 package v.antiwall;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -31,7 +29,6 @@ import android.widget.Toast;
 import mobile.Mobile;
 
 public class MainActivity extends Activity {
-    private static final int NOTIF_REQ = 1;
     private static final int VPN_REQ = 2;
     private static final String PREFS = "antiwall_prefs";
     private static final String LEGACY_KEY_SS = "ss";
@@ -41,6 +38,7 @@ public class MainActivity extends Activity {
     private Button openWebBtn;
     private Button ssToggleBtn;
     private Button emptySSBtn;
+    private Button fbEdgeBtn;
     private TextView statusText;
     private TextView ssStatusText;
     private TextView logsText;
@@ -266,6 +264,31 @@ public class MainActivity extends Activity {
         ssActionRow.addView(clearLogsBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(ssActionRow);
 
+        // Fetch Facebook Edge IPs button (runs direct probe in background thread)
+        fbEdgeBtn = new Button(this);
+        fbEdgeBtn.setText("Fetch Facebook Edge IPs");
+        fbEdgeBtn.setOnClickListener(v -> {
+            fbEdgeBtn.setEnabled(false);
+            fbEdgeBtn.setText("Scanning Facebook edges...");
+            final String sp = statePath();
+            new Thread(() -> {
+                String summary;
+                try {
+                    summary = Mobile.fetchFacebookEdges(sp);
+                } catch (Exception e) {
+                    summary = "FB edge scan error: " + e.getMessage();
+                }
+                final String msg = summary;
+                handler.post(() -> {
+                    fbEdgeBtn.setEnabled(true);
+                    fbEdgeBtn.setText("Fetch Facebook Edge IPs");
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                    refresh();
+                });
+            }).start();
+        });
+        root.addView(fbEdgeBtn);
+
         // Forced-fallback quick-add row
         LinearLayout forcedRow = new LinearLayout(this);
         forcedRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -313,11 +336,6 @@ public class MainActivity extends Activity {
     }
 
     private void requestStartVpn() {
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIF_REQ);
-        }
         Intent prep = VpnService.prepare(this);
         if (prep != null) {
             startActivityForResult(prep, VPN_REQ);
