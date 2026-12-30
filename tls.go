@@ -22,11 +22,11 @@ const (
 	TLSVer0304        TLSStrategy = "tls-ver-0304"        // TLS 1.3 (0x0304) outer record version
 	TLSVer0304SNI     TLSStrategy = "tls-ver0304-sni"     // 0x0304 outer version + split inside SNI
 	TLSVer0304Sub     TLSStrategy = "tls-ver0304-sub"     // 0x0304 outer version + 2-byte handshake header split
-	TLSVer0304Scatter TLSStrategy = "tls-ver0304-scatter" // 0x0304 outer version + 2-byte scattered records
+	TLSVer0304Scatter TLSStrategy = "tls-ver0304-scatter" // 0x0304 outer version + bounded header & SNI scatter
 	TLSSNIFrag        TLSStrategy = "tls-frag-sni"        // record boundary lands inside SNI
 	TLSSNIPreExt      TLSStrategy = "tls-frag-preext"     // record boundary right before extensions_length
-	TLSSNIFrag3       TLSStrategy = "tls-frag-3way"       // 3-record split: pre-ext + mid-SNI + tail
-	TLSSNIMicro       TLSStrategy = "tls-frag-sni-micro"  // 1-byte TLS records across SNI hostname only
+	TLSSNIFrag3       TLSStrategy = "tls-frag-3way"       // 3-record heterogeneous-version split: 0x0301 pre-ext + 0x0304 mid-SNI + 0x0303 tail
+	TLSSNIMicro       TLSStrategy = "tls-frag-sni-micro"  // 2-byte handshake-header split + bounded 3-chunk SNI fragmentation
 )
 
 // clientHelloExtensionsOffset returns the byte offset inside a ClientHello
@@ -223,17 +223,27 @@ func (c *recordSplitConn) emit(b []byte) error {
 	}
 
 	if c.strat == TLSSNIFrag3 {
-		extOff := clientHelloExtensionsOffset(payload)
-		if extOff > 0 && extOff < cut {
-			if err := writeTLSRecord(c.Conn, ver, payload[:extOff]); err != nil {
+		// CircumVolve heterogeneous-version 3-way split:
+		//   1. 0x0301 up to extensions_length (or byte 2) -> accepted by strict servers
+		//   2. 0x0304 across first half of SNI -> desyncs stateful DPI TLS reassembly
+		//   3. 0x0303 across second half of SNI + tail -> RFC 8446 §5.1 compliant
+		firstCut := clientHelloExtensionsOffset(payload)
+		if firstCut <= 0 || firstCut >= cut {
+			firstCut = 2
+			if firstCut >= cut {
+				firstCut = 1
+			}
+		}
+		if firstCut > 0 && firstCut < cut && cut < len(payload) {
+			if err := writeTLSRecord(c.Conn, 0x0301, payload[:firstCut]); err != nil {
 				return err
 			}
-			time.Sleep(5 * time.Millisecond)
-			if err := writeTLSRecord(c.Conn, ver, payload[extOff:cut]); err != nil {
+			time.Sleep(3 * time.Millisecond)
+			if err := writeTLSRecord(c.Conn, 0x0304, payload[firstCut:cut]); err != nil {
 				return err
 			}
-			time.Sleep(5 * time.Millisecond)
-			if err := writeTLSRecord(c.Conn, ver, payload[cut:]); err != nil {
+			time.Sleep(3 * time.Millisecond)
+			if err := writeTLSRecord(c.Conn, 0x0303, payload[cut:]); err != nil {
 				return err
 			}
 			if len(rest) > 0 {
@@ -243,17 +253,42 @@ func (c *recordSplitConn) emit(b []byte) error {
 		}
 	}
 
-	if c.strat == TLSSNIMicro && sniIdx > 0 && sniIdx+len(host) <= len(payload) {
-		if err := writeTLSRecord(c.Conn, ver, payload[:sniIdx]); err != nil {
+	if c.strat == TLSSNIMicro && sniIdx > 2 && sniIdx+len(host) <= len(payload) {
+		// Bounded multi-point fragmentation (always 5-6 total records, avoiding
+		// BoringSSL/OpenSSL tiny-record flood limits on long hostnames and PQ
+		// ClientHellos):
+		//   1. 2-byte handshake-header split (hides 24-bit ClientHello length)
+		//   2. prefix through 1st byte of SNI
+		//   3. up to 3 small chunks across remaining SNI bytes (with TCP pacing)
+		//   4. tail extensions
+		if err := writeTLSRecord(c.Conn, 0x0301, payload[:2]); err != nil {
 			return err
 		}
-		for i := 0; i < len(host); i++ {
-			if err := writeTLSRecord(c.Conn, ver, payload[sniIdx+i:sniIdx+i+1]); err != nil {
-				return err
+		if err := writeTLSRecord(c.Conn, 0x0303, payload[2:sniIdx+1]); err != nil {
+			return err
+		}
+		sniEnd := sniIdx + len(host)
+		remStart := sniIdx + 1
+		remLen := sniEnd - remStart
+		if remLen > 0 {
+			const maxSNIChunks = 3
+			step := (remLen + maxSNIChunks - 1) / maxSNIChunks
+			if step < 1 {
+				step = 1
+			}
+			for off := remStart; off < sniEnd; off += step {
+				time.Sleep(2 * time.Millisecond)
+				end := off + step
+				if end > sniEnd {
+					end = sniEnd
+				}
+				if err := writeTLSRecord(c.Conn, 0x0303, payload[off:end]); err != nil {
+					return err
+				}
 			}
 		}
-		if sniIdx+len(host) < len(payload) {
-			if err := writeTLSRecord(c.Conn, ver, payload[sniIdx+len(host):]); err != nil {
+		if sniEnd < len(payload) {
+			if err := writeTLSRecord(c.Conn, 0x0303, payload[sniEnd:]); err != nil {
 				return err
 			}
 		}
@@ -264,20 +299,62 @@ func (c *recordSplitConn) emit(b []byte) error {
 	}
 
 	if c.strat == TLSVer0304Scatter {
-		const chunk = 2
-		for off := 0; off < len(payload); off += chunk {
-			end := off + chunk
-			if end > len(payload) {
-				end = len(payload)
-			}
-			if err := writeTLSRecord(c.Conn, ver, payload[off:end]); err != nil {
+		// Bounded 0x0304 scatter (<= 8 records even on 1.7KB PQ ClientHellos):
+		// split the 4-byte handshake header (2+2) and scatter the SNI region
+		// across up to 4 small 0x0304 records without triggering fragment-flood limits.
+		if len(payload) >= 4 {
+			if err := writeTLSRecord(c.Conn, ver, payload[:2]); err != nil {
 				return err
 			}
+			if err := writeTLSRecord(c.Conn, ver, payload[2:4]); err != nil {
+				return err
+			}
+			if sniIdx > 4 && sniIdx+len(host) <= len(payload) {
+				if err := writeTLSRecord(c.Conn, ver, payload[4:sniIdx]); err != nil {
+					return err
+				}
+				sniEnd := sniIdx + len(host)
+				const maxChunks = 4
+				step := (len(host) + maxChunks - 1) / maxChunks
+				if step < 2 {
+					step = 2
+				}
+				for off := sniIdx; off < sniEnd; off += step {
+					end := off + step
+					if end > sniEnd {
+						end = sniEnd
+					}
+					if err := writeTLSRecord(c.Conn, ver, payload[off:end]); err != nil {
+						return err
+					}
+				}
+				if sniEnd < len(payload) {
+					if err := writeTLSRecord(c.Conn, ver, payload[sniEnd:]); err != nil {
+						return err
+					}
+				}
+			} else {
+				const maxChunks = 4
+				rem := payload[4:]
+				step := (len(rem) + maxChunks - 1) / maxChunks
+				if step < 1 {
+					step = 1
+				}
+				for off := 0; off < len(rem); off += step {
+					end := off + step
+					if end > len(rem) {
+						end = len(rem)
+					}
+					if err := writeTLSRecord(c.Conn, ver, rem[off:end]); err != nil {
+						return err
+					}
+				}
+			}
+			if len(rest) > 0 {
+				return writeAll(c.Conn, rest)
+			}
+			return nil
 		}
-		if len(rest) > 0 {
-			return writeAll(c.Conn, rest)
-		}
-		return nil
 	}
 
 	if err := writeTLSRecord(c.Conn, ver, payload[:cut]); err != nil {

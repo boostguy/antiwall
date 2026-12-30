@@ -2,10 +2,12 @@ package edgeway
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/binary"
 	"io"
 	"net"
 	"testing"
+	"time"
 )
 
 func TestIsCloudflareEdgeIP(t *testing.T) {
@@ -105,6 +107,60 @@ func TestRecordSplitConnStrategies(t *testing.T) {
 		if recCount < 2 {
 			t.Fatalf("%s recCount = %d, want >= 2", strat, recCount)
 		}
+		if recCount > 10 {
+			t.Fatalf("%s emitted %d records (too many; risks server fragment-flood rejection)", strat, recCount)
+		}
+	}
+}
+
+func TestRecordSplitConnAllStrategiesHandshakeRealTLS13(t *testing.T) {
+	const sniHost = "rr5---sn-oji3bc-5j.googlevideo.com"
+	cert := generateSelfSignedCert(t, sniHost)
+
+	allStrats := []TLSStrategy{
+		TLSVer0304,
+		TLSVer0304SNI,
+		TLSVer0304Sub,
+		TLSVer0304Scatter,
+		TLSSNIFrag,
+		TLSSNIPreExt,
+		TLSSNIFrag3,
+		TLSSNIMicro,
+	}
+	for _, strat := range allStrats {
+		t.Run(string(strat), func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			defer c1.Close()
+			defer c2.Close()
+
+			srvErrCh := make(chan error, 1)
+			go func() {
+				srv := tls.Server(c2, &tls.Config{
+					Certificates: []tls.Certificate{cert},
+					MinVersion:   tls.VersionTLS13,
+				})
+				_ = srv.SetDeadline(time.Now().Add(3 * time.Second))
+				err := srv.Handshake()
+				if err == nil && srv.ConnectionState().ServerName != sniHost {
+					err = io.ErrUnexpectedEOF
+				}
+				srvErrCh <- err
+			}()
+
+			wire := &recordSplitConn{Conn: c1, host: sniHost, strat: strat}
+			cli := tls.Client(wire, &tls.Config{
+				ServerName:         sniHost,
+				MinVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true,
+			})
+			_ = cli.SetDeadline(time.Now().Add(3 * time.Second))
+			if err := cli.Handshake(); err != nil {
+				t.Fatalf("%s client TLS 1.3 handshake failed: %v", strat, err)
+			}
+			if err := <-srvErrCh; err != nil {
+				t.Fatalf("%s server TLS 1.3 handshake failed: %v", strat, err)
+			}
+		})
 	}
 }
 

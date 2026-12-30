@@ -307,6 +307,9 @@ func TestQueryDoQEndToEnd(t *testing.T) {
 		binary.BigEndian.PutUint16(frame[0:2], uint16(len(resp)))
 		copy(frame[2:], resp)
 		_, _ = stream.Write(frame)
+		_ = stream.Close()
+		// Keep the QUIC connection alive until the client finishes reading and closes.
+		<-conn.Context().Done()
 	}()
 
 	port := udpLn.LocalAddr().(*net.UDPAddr).Port

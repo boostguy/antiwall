@@ -71,7 +71,7 @@ var (
 	// General foreign / default TLS hosts: try zero-overhead 0x0304 first, then
 	// SNI record fragmentation for servers that reject 0x0304 outer version.
 	policyForeign = relayPolicy{"foreign-frag", []TLSStrategy{
-		TLSVer0304, TLSSNIFrag, TLSSNIPreExt, TLSVer0304Sub, TLSSNIFrag3,
+		TLSVer0304, TLSSNIFrag, TLSSNIPreExt, TLSVer0304Sub, TLSSNIFrag3, TLSSNIMicro,
 	}}
 	policyForcedFallback = relayPolicy{Name: "forced-fallback"}
 )
@@ -1573,13 +1573,18 @@ func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, recor
 
 	var lastErr error
 	allDialFailed := false
+	activeIPs := append([]string(nil), waveIPs...)
 	const stratsPerWave = 2
 	for i := 0; i < len(strats); i += stratsPerWave {
+		if len(activeIPs) == 0 {
+			allDialFailed = true
+			break
+		}
 		end := i + stratsPerWave
 		if end > len(strats) {
 			end = len(strats)
 		}
-		conn, first, strat, dialFailed, err := s.raceTLSWave(host, waveIPs, port, records, sni, policy, strats[i:end])
+		conn, first, strat, dialFailed, deadIPs, err := s.raceTLSWave(host, activeIPs, port, records, sni, policy, strats[i:end])
 		if err == nil && conn != nil {
 			return conn, first, strat, false, nil
 		}
@@ -1590,6 +1595,17 @@ func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, recor
 			allDialFailed = true
 			// Changing TLS framing cannot fix unreachable TCP ports; stop immediately.
 			break
+		}
+		// Prune IPs that failed TCP dial in this wave so later waves (e.g.
+		// tls-frag-3way / tls-frag-sni-micro) never waste time re-dialing dead IPs.
+		if len(deadIPs) > 0 {
+			nextIPs := activeIPs[:0]
+			for _, ip := range activeIPs {
+				if !deadIPs[ip] {
+					nextIPs = append(nextIPs, ip)
+				}
+			}
+			activeIPs = nextIPs
 		}
 	}
 	if lastErr == nil {
@@ -1603,7 +1619,7 @@ func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, recor
 	return nil, nil, "", allDialFailed, lastErr
 }
 
-func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, error) {
+func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, map[string]bool, error) {
 	var validStrats []TLSStrategy
 	for _, st := range strats {
 		if st != "" && st != "none" {
@@ -1617,7 +1633,7 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 		}
 	}
 	if len(validStrats) == 0 || len(validIPs) == 0 {
-		return nil, nil, "", false, errors.New("no IP candidates")
+		return nil, nil, "", false, nil, errors.New("no IP candidates")
 	}
 
 	type candidate struct {
@@ -1705,6 +1721,7 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 	var winner result
 	var lastErr error
 	dialErrByIP := make(map[string]error)
+	tcpReachedByIP := make(map[string]bool)
 	anyTLSReach := false
 	inFlight := 0
 
@@ -1741,6 +1758,7 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 				inFlight--
 				if !r.dialErr {
 					anyTLSReach = true
+					tcpReachedByIP[r.cand.ip] = true
 				}
 				if r.conn != nil {
 					winner = r
@@ -1805,6 +1823,7 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 				}
 				if !r.dialErr {
 					anyTLSReach = true
+					tcpReachedByIP[r.cand.ip] = true
 				}
 				if r.conn != nil {
 					winner = r
@@ -1852,10 +1871,14 @@ done:
 		if lastErr == nil {
 			lastErr = errors.New("no strategy produced a server response")
 		}
+		deadIPs := make(map[string]bool)
 		for ip, err := range dialErrByIP {
-			s.mark(host, ip, IPBlocked, 0, err.Error())
+			if !tcpReachedByIP[ip] {
+				deadIPs[ip] = true
+				s.mark(host, ip, IPBlocked, 0, err.Error())
+			}
 		}
-		return nil, nil, "", !anyTLSReach && len(dialErrByIP) > 0, lastErr
+		return nil, nil, "", !anyTLSReach && len(dialErrByIP) > 0, deadIPs, lastErr
 	}
 	s.mark(host, winner.cand.ip, IPReachable, winner.lat, "")
 	if len(validStrats) == 1 && winner.cand.ipIdx > 0 {
@@ -1869,11 +1892,11 @@ done:
 		}
 	}
 	for ip, err := range dialErrByIP {
-		if ip != winner.cand.ip {
+		if ip != winner.cand.ip && !tcpReachedByIP[ip] {
 			s.mark(host, ip, IPBlocked, 0, err.Error())
 		}
 	}
-	return winner.conn, winner.first, winner.cand.strat, false, nil
+	return winner.conn, winner.first, winner.cand.strat, false, nil, nil
 }
 
 func (s *SOCKSServer) strategiesFor(host string, pol relayPolicy) []TLSStrategy {
