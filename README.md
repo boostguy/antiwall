@@ -1,7 +1,7 @@
 # edgeway
 
-[![Release](https://img.shields.io/github/v/release/boostguy/antiwall?style=flat-square&color=58a6ff)](https://github.com/boostguy/antiwall/releases)
-[![Build & Release](https://img.shields.io/github/actions/workflow/status/boostguy/antiwall/release.yml?branch=master&style=flat-square)](https://github.com/boostguy/antiwall/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/boostguy/edgeway?style=flat-square&color=58a6ff)](https://github.com/boostguy/edgeway/releases)
+[![Build & Release](https://img.shields.io/github/actions/workflow/status/boostguy/edgeway/release.yml?branch=master&style=flat-square)](https://github.com/boostguy/edgeway/actions/workflows/release.yml)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 
 A local proxy and Android VPN that breaks through DPI censorship directly (Google, YouTube, X, Facebook, GitHub, and most HTTPS sites) without needing a VPS, with optional Shadowsocks fallback for hard-blocked or geo-restricted domains and direct bypass for domestic traffic.
@@ -30,7 +30,7 @@ Android VPN tunneling is powered by [`xjasonlyu/tun2socks/v2`](https://github.co
 
 ## Using
 
-Download prebuilt Android `.apk` and Windows `.exe` binaries from **[GitHub Releases](https://github.com/boostguy/antiwall/releases)**, or run from CLI:
+Download prebuilt Android `.apk` and Windows `.exe` binaries from **[GitHub Releases](https://github.com/boostguy/edgeway/releases)**, or run from CLI:
 
 ```bash
 # Direct breakthrough mode (no server required)

@@ -91,10 +91,10 @@ win:
 		-o edgeway.exe ./cmd
 
 # Incremental Android APK pipeline:
-#   1. Go/HTML sources  -> app/libs/antiwall.aar      (only runs gomobile bind when Go/HTML changes)
-#   2. antiwall.aar     -> app/build/classes.jar + lib (only unzips when AAR changes)
+#   1. Go/HTML sources  -> app/libs/edgeway.aar       (only runs gomobile bind when Go/HTML changes)
+#   2. edgeway.aar      -> app/build/classes.jar + lib (only unzips when AAR changes)
 #   3. Java + classes   -> app/build/stage/classes.dex (only runs javac + d8 when Java/AAR changes)
-#   4. Manifest + stage -> app/antiwall.apk            (links version, packages, aligns, signs)
+#   4. Manifest + stage -> app/edgeway.apk             (links version, packages, aligns, signs)
 $(AAR): $(GO_APP_SRCS)
 	@echo "==> Binding Go mobile library ($(AAR))"
 	@mkdir -p $(dir $(AAR))
