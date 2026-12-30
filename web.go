@@ -65,7 +65,8 @@ func NewWebServer(cfg WebConfig) *WebServer {
 	mux.HandleFunc("/logs", w.logsPlain)
 	mux.HandleFunc("/logs/clear", w.clearLogs)
 	mux.HandleFunc("/test", w.test)
-	mux.HandleFunc("/tools/fb-edges", w.fetchFacebookEdges)
+	mux.HandleFunc("/tools/edge-ips", w.updateEdgeIPs)
+	mux.HandleFunc("/tools/fb-edges", w.updateEdgeIPs)
 	mux.HandleFunc("/wifi", w.wifi)
 	mux.HandleFunc("/stats/reset", w.resetStats)
 	mux.HandleFunc("/cache/clear", w.clearCache)
@@ -461,15 +462,15 @@ func (w *WebServer) clearLogs(rw http.ResponseWriter, r *http.Request) {
 // webTestTimeout bounds the end-to-end "Test via SOCKS5" request.
 const webTestTimeout = 30 * time.Second
 
-// fbEdgeScanTimeout bounds the interactive "Fetch Facebook Edge IPs" scan.
-const fbEdgeScanTimeout = 45 * time.Second
+// edgeIPScanTimeout bounds the interactive "Update Edge IPs" scan.
+const edgeIPScanTimeout = 45 * time.Second
 
-func (w *WebServer) fetchFacebookEdges(rw http.ResponseWriter, r *http.Request) {
+func (w *WebServer) updateEdgeIPs(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), fbEdgeScanTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), edgeIPScanTimeout)
 	defer cancel()
 
 	opts := DefaultFBEdgeOptions()
@@ -488,7 +489,7 @@ func (w *WebServer) fetchFacebookEdges(rw http.ResponseWriter, r *http.Request) 
 			cache = w.cfg.State.Cache()
 		}
 		if n := SeedFacebookEdgesIntoCache(cache, rep.Edges); n > 0 {
-			redirectMsg(rw, "msg", rep.Summary()+fmt.Sprintf("\nSeeded %d IP(s) into IP cache for facebook.com", n))
+			redirectMsg(rw, "msg", rep.Summary()+fmt.Sprintf("\nCached %d verified edge IP(s) for facebook.com", n))
 			return
 		}
 		redirectMsg(rw, "msg", rep.Summary())

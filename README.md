@@ -117,7 +117,7 @@ Every push to `master` automatically builds and publishes signed releases on **[
 
 ### Web UI (`http://127.0.0.1:1080/`)
 - **Stats & Telemetry**: Visits, success/failure counts, request/response bytes, and average latency grouped by **Mode** (`bypass`, `break`, `fallback`), **Domain**, **Policy**, **IP**, **Strategy**, and **Upstream**.
-- **Live Controls**: Save/empty **SS Link**, toggle **Start/Stop Shadowsocks** (retaining the saved link), add/remove custom **Forced fallback** domains, toggle OS proxy, clear stats or IP cache, and run a built-in SOCKS5 connectivity test.
+- **Live Controls**: Save/empty **SS Link**, toggle **Start/Stop Shadowsocks** (retaining the saved link), add/remove custom **Forced fallback** domains, click **Update Edge IPs** to discover and cache reachable edge IPs, toggle OS proxy, clear stats or IP cache, and run a built-in SOCKS5 connectivity test.
 - **Logs (`/logs`)**: View and clear the bounded in-memory log buffer on desktop or mobile.
 
 ---

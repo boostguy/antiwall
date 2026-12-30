@@ -140,7 +140,7 @@ type FBEdgeReport struct {
 // flash messages and logs.
 func (r FBEdgeReport) Summary() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Facebook edge scan (%s): %d verified / %d TCP:443 / %d candidates in %s (IPv6=%v)",
+	fmt.Fprintf(&b, "Edge IP update (%s): %d verified / %d TCP:443 / %d candidates in %s (IPv6=%v)",
 		r.SNI, len(r.Edges), r.TCPReachable, r.Candidates, formatLogDuration(r.Elapsed), r.HasIPv6)
 	for _, e := range r.Edges {
 		fmt.Fprintf(&b, "\n  %s [%s] %s %s %.0fms (%s)",
@@ -152,11 +152,11 @@ func (r FBEdgeReport) Summary() string {
 // ShortSummary formats a single-line status suitable for Android Toasts.
 func (r FBEdgeReport) ShortSummary() string {
 	if len(r.Edges) == 0 {
-		return fmt.Sprintf("0 FB edges found (%d/%d TCP:443, %s)",
+		return fmt.Sprintf("0 edge IPs found (%d/%d TCP:443, %s)",
 			r.TCPReachable, r.Candidates, formatLogDuration(r.Elapsed))
 	}
 	best := r.Edges[0]
-	return fmt.Sprintf("Found %d FB edge(s) · fastest %s (%.0fms, %s)",
+	return fmt.Sprintf("Updated %d edge IP(s) · fastest %s (%.0fms, %s)",
 		len(r.Edges), best.IP, best.LatencyMS, best.Strategy)
 }
 
@@ -238,7 +238,18 @@ func SeedFacebookEdgesIntoCache(cache *IPCache, edges []FBEdgeResult) int {
 		ips = append(ips, e.IP)
 	}
 	now := time.Now()
-	targets := []string{"www.facebook.com", "facebook.com", "m.facebook.com", "graph.facebook.com"}
+	targets := []string{
+		"www.facebook.com",
+		"facebook.com",
+		"m.facebook.com",
+		"web.facebook.com",
+		"mbasic.facebook.com",
+		"graph.facebook.com",
+		"b-graph.facebook.com",
+		"api.facebook.com",
+		"b-api.facebook.com",
+		"edge-chat.facebook.com",
+	}
 	for _, host := range targets {
 		cache.SetResolved(host, ips, now)
 		for _, e := range edges {

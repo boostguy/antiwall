@@ -64,7 +64,7 @@ func TestFindFacebookEdgesAndSeedCache(t *testing.T) {
 	}
 }
 
-func TestWebIndexContainsFetchFacebookEdgesButton(t *testing.T) {
+func TestWebIndexContainsUpdateEdgeIPsButton(t *testing.T) {
 	w := NewWebServer(WebConfig{SOCKSHost: "127.0.0.1", SOCKSPort: 1080})
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rr := httptest.NewRecorder()
@@ -73,7 +73,7 @@ func TestWebIndexContainsFetchFacebookEdgesButton(t *testing.T) {
 		t.Fatalf("GET / status = %d", rr.Code)
 	}
 	body := rr.Body.String()
-	if !strings.Contains(body, `action="/tools/fb-edges"`) || !strings.Contains(body, "Fetch Facebook Edge IPs") {
-		t.Fatalf("GET / missing Fetch Facebook Edge IPs button")
+	if !strings.Contains(body, `action="/tools/edge-ips"`) || !strings.Contains(body, "Update Edge IPs") {
+		t.Fatalf("GET / missing Update Edge IPs button")
 	}
 }

@@ -264,24 +264,24 @@ public class MainActivity extends Activity {
         ssActionRow.addView(clearLogsBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(ssActionRow);
 
-        // Fetch Facebook Edge IPs button (runs direct probe in background thread)
+        // Update Edge IPs button (discovers and caches reachable edge IPs in background)
         fbEdgeBtn = new Button(this);
-        fbEdgeBtn.setText("Fetch Facebook Edge IPs");
+        fbEdgeBtn.setText("Update Edge IPs");
         fbEdgeBtn.setOnClickListener(v -> {
             fbEdgeBtn.setEnabled(false);
-            fbEdgeBtn.setText("Scanning Facebook edges...");
+            fbEdgeBtn.setText("Updating Edge IPs...");
             final String sp = statePath();
             new Thread(() -> {
                 String summary;
                 try {
                     summary = Mobile.fetchFacebookEdges(sp);
                 } catch (Exception e) {
-                    summary = "FB edge scan error: " + e.getMessage();
+                    summary = "Update Edge IPs error: " + e.getMessage();
                 }
                 final String msg = summary;
                 handler.post(() -> {
                     fbEdgeBtn.setEnabled(true);
-                    fbEdgeBtn.setText("Fetch Facebook Edge IPs");
+                    fbEdgeBtn.setText("Update Edge IPs");
                     Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
                     refresh();
                 });
