@@ -121,7 +121,7 @@ jobs:
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           make apk
-          cp app/antiwall.apk "dist/antiwall-${{ steps.ver.outputs.tag }}.apk"
+          cp app/antiwall.apk "dist/antiwall-android-arm64-${{ steps.ver.outputs.tag }}.apk"
 
       - name: Generate checksums
         run: |

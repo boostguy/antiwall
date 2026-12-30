@@ -473,25 +473,28 @@ func (w *WebServer) updateEdgeIPs(rw http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), edgeIPScanTimeout)
 	defer cancel()
 
-	opts := DefaultFBEdgeOptions()
+	opts := DefaultEdgeUpdateOptions()
+	if w.cfg.Resolver != nil {
+		opts.Cache = w.cfg.Resolver.Cache()
+	} else if w.cfg.State != nil {
+		opts.Cache = w.cfg.State.Cache()
+	}
+	if w.cfg.Stats != nil {
+		opts.Stats = w.cfg.Stats
+	} else if w.cfg.State != nil {
+		opts.Stats = w.cfg.State.Stats()
+	}
+	if p := w.liveProxy(); p != nil {
+		opts.ForcedFallback = p.ForcedFallbackDomains()
+	}
 	if len(w.cfg.DNSServers) > 0 {
 		opts.DNSServers = w.cfg.DNSServers
 	}
 	if w.cfg.Logs != nil {
 		opts.LogWriter = w.cfg.Logs
 	}
-	rep := FindFacebookEdges(ctx, opts)
-	if len(rep.Edges) > 0 {
-		var cache *IPCache
-		if w.cfg.Resolver != nil {
-			cache = w.cfg.Resolver.Cache()
-		} else if w.cfg.State != nil {
-			cache = w.cfg.State.Cache()
-		}
-		if n := SeedFacebookEdgesIntoCache(cache, rep.Edges); n > 0 {
-			redirectMsg(rw, "msg", rep.Summary()+fmt.Sprintf("\nCached %d verified edge IP(s) for facebook.com", n))
-			return
-		}
+	rep := UpdateEdgeIPs(ctx, opts)
+	if rep.TotalEdges > 0 {
 		redirectMsg(rw, "msg", rep.Summary())
 		return
 	}

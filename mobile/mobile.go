@@ -509,30 +509,45 @@ func AddForcedFallback(stateFile, domain string) (string, error) {
 	return d, nil
 }
 
-// FetchFacebookEdges probes Meta IPv4/IPv6 edge PoPs directly (bypassing the
-// VPN TUN via app exclusion), writes the detailed report to the in-memory log,
-// seeds any verified IPs into the IP cache, and returns a concise summary line.
-func FetchFacebookEdges(stateFile string) string {
+// UpdateEdgeIPs discovers and caches reachable IPv4/IPv6 edge IPs across all
+// grouped domains in the IP cache and failed domains recorded in stats (plus
+// Facebook/Meta by default), writes the detailed report to the in-memory log,
+// and returns a concise summary line for UI display.
+func UpdateEdgeIPs(stateFile string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	opts := aaw.DefaultFBEdgeOptions()
+	opts := aaw.DefaultEdgeUpdateOptions()
 	opts.LogWriter = logs
-	rep := aaw.FindFacebookEdges(ctx, opts)
 
-	if len(rep.Edges) > 0 {
-		mu.Lock()
-		st := state
-		mu.Unlock()
-		if st != nil {
-			aaw.SeedFacebookEdgesIntoCache(st.Cache(), rep.Edges)
-		} else if stateFile != "" {
-			if st2, err := aaw.OpenState(stateFile); err == nil {
-				aaw.SeedFacebookEdgesIntoCache(st2.Cache(), rep.Edges)
+	mu.Lock()
+	srv := server
+	st := state
+	mu.Unlock()
+
+	if st != nil {
+		opts.Cache = st.Cache()
+		opts.Stats = st.Stats()
+	} else if stateFile != "" {
+		if st2, err := aaw.OpenState(stateFile); err == nil {
+			opts.Cache = st2.Cache()
+			opts.Stats = st2.Stats()
+			if extra := st2.Settings().ForcedFallback; len(extra) > 0 {
+				opts.ForcedFallback = append(opts.ForcedFallback, extra...)
 			}
 		}
 	}
+	if srv != nil {
+		opts.ForcedFallback = srv.ForcedFallbackDomains()
+	}
+
+	rep := aaw.UpdateEdgeIPs(ctx, opts)
 	return rep.ShortSummary()
+}
+
+// FetchFacebookEdges is kept as a compatibility alias for UpdateEdgeIPs.
+func FetchFacebookEdges(stateFile string) string {
+	return UpdateEdgeIPs(stateFile)
 }
 
 // Logs returns the most recent relay and VPN log lines.

@@ -274,7 +274,7 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 String summary;
                 try {
-                    summary = Mobile.fetchFacebookEdges(sp);
+                    summary = Mobile.updateEdgeIPs(sp);
                 } catch (Exception e) {
                     summary = "Update Edge IPs error: " + e.getMessage();
                 }
