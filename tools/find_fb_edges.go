@@ -1,7 +1,7 @@
 //go:build ignore
 
 // find_fb_edges discovers reachable Facebook / Meta (AS32934) edge IPs (IPv4 &
-// IPv6) using antiwall's FindFacebookEdges engine.
+// IPv6) using edgeway's FindFacebookEdges engine.
 //
 // Usage:
 //
@@ -20,11 +20,11 @@ import (
 	"strings"
 	"time"
 
-	aaw "github.com/boostguy/antiwall"
+	"github.com/boostguy/edgeway"
 )
 
 func main() {
-	opts := aaw.DefaultFBEdgeOptions()
+	opts := edgeway.DefaultFBEdgeOptions()
 	sni := flag.String("sni", opts.SNI, "SNI and HTTP Host header to probe")
 	dnsFlag := flag.String("dns", strings.Join(opts.DNSServers, ","), "comma-separated DNS servers for evasion lookup")
 	useDNS := flag.Bool("use-dns", opts.UseDNS, "discover candidates via DNS evasion queries")
@@ -87,9 +87,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	rep := aaw.FindFacebookEdges(ctx, opts)
+	rep := edgeway.FindFacebookEdges(ctx, opts)
 	if len(rep.Edges) > 0 {
-		var v4s, v6s []aaw.FBEdgeResult
+		var v4s, v6s []edgeway.FBEdgeResult
 		for _, e := range rep.Edges {
 			if e.Family == "v6" {
 				v6s = append(v6s, e)

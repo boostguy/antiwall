@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"io"

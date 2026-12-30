@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1117">
-<title>antiwall</title>
+<title>edgeway</title>
 <style>
 :root {
   --bg: #0d1117;
@@ -389,7 +389,7 @@ details.builtin-list summary {
 <div class="container">
 <header>
   <div>
-    <h1>antiwall</h1>
+    <h1>edgeway</h1>
     <div class="meta">
       <span>Updated: {{ts .Stats.UpdatedAt}}</span>
       <span>Rendered: {{ts .Now}}</span>
@@ -517,6 +517,14 @@ details.builtin-list summary {
   </td>
 </tr>
 <tr>
+  <td>Encrypted DNS &amp; ECH</td>
+  <td>
+    DoH healthy: <b>{{.EncryptedDNS.HealthyDoH}}</b> · DoQ healthy: <b>{{.EncryptedDNS.HealthyDoQ}}</b>
+    <span class="muted">({{.EncryptedDNS.TotalEndpoints}} edge endpoints) · ECH cached: <b>{{.EncryptedDNS.CachedECH}}</b> domain(s)</span>
+  </td>
+  <td><span class="muted">Auto (DoH/DoQ + ECH)</span></td>
+</tr>
+<tr>
   <td>Memory log (-log)</td>
   <td>{{.LogCount}} / {{.LogMax}} lines</td>
   <td><a href="/logs">View logs</a></td>
@@ -525,14 +533,16 @@ details.builtin-list summary {
 </table>
 </div>
 
-<h2>Test</h2>
+<h2>{{if .ShowCurlTest}}Test{{else}}Tools{{end}}</h2>
 <div class="card">
+  {{if .ShowCurlTest}}
   <form class="inline" method="post" action="/test">
     <input type="url" name="target" value="https://x.com/" aria-label="URL to test through SOCKS5" autocapitalize="off" spellcheck="false">
     <button class="primary" type="submit">Test via SOCKS5</button>
   </form>
   <small class="cli-hint">CLI: <code>curl -x socks5h://{{.SOCKSAddr}} https://x.com/</code></small>
-  <form class="inline" method="post" action="/tools/edge-ips" style="margin-top: 10px;" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Updating Edge IPs...';">
+  {{end}}
+  <form class="inline" method="post" action="/tools/edge-ips"{{if .ShowCurlTest}} style="margin-top: 10px;"{{end}} onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Updating Edge IPs...';">
     <button type="submit">Update Edge IPs</button>
     <span class="muted">Discover and cache reachable edge IPs for grouped cached &amp; failed domains over IPv4 &amp; IPv6</span>
   </form>

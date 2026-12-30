@@ -6,7 +6,7 @@ VERSION      ?= $(or $(patsubst v%,%,$(GIT_VERSION)),0.0.0-dev)
 VER_CLEAN    := $(patsubst v%,%,$(VERSION))
 VERSION_CODE ?= $(shell printf '%s' '$(VER_CLEAN)' | awk -F'[.-]' '{ c = $$1*1000000 + $$2*1000 + $$3; v = c > 0 ? c : 1; print v }')
 MAC_ARCH     ?= $(shell go env GOARCH)
-MAC_DMG      := antiwall.dmg
+MAC_DMG      := edgeway.dmg
 MAC_ICON_SRC := app/macos/icon.png
 WIN_ARCH     ?= amd64
 LDFLAGS      ?= -s -w
@@ -15,9 +15,9 @@ LDFLAGS      ?= -s -w
 MIN_SDK         := 26
 TARGET_SDK      := 36
 ANDROID_TARGETS ?= android/arm64
-AAR          := app/libs/antiwall.aar
+AAR          := app/libs/edgeway.aar
 APP_OUT      := app/build
-APK          := app/antiwall.apk
+APK          := app/edgeway.apk
 
 ANDROID_SDK   = $(or $(ANDROID_HOME),$(ANDROID_SDK_ROOT),$(HOME)/Library/Android/sdk)
 BT_VER        = $(shell ls -1 "$(ANDROID_SDK)/build-tools" 2>/dev/null | sort -V | tail -1)
@@ -35,14 +35,14 @@ ANDROID_KEY_ALIAS     := $(if $(ANDROID_KEY_ALIAS),$(ANDROID_KEY_ALIAS),androidd
 ANDROID_KEY_PASS      := $(if $(ANDROID_KEY_PASS),$(ANDROID_KEY_PASS),$(ANDROID_KEYSTORE_PASS))
 
 GO_APP_SRCS := $(filter-out %_test.go,$(wildcard *.go mobile/*.go)) $(wildcard web/*.html) go.mod go.sum
-JAVA_SRCS   := $(wildcard app/src/v/antiwall/*.java)
+JAVA_SRCS   := $(wildcard app/src/v/edgeway/*.java)
 RES_SRCS    := $(shell find app/res -type f 2>/dev/null)
 
 macos:
-	@echo "==> Building antiwall (v$(VER_CLEAN))"
+	@echo "==> Building edgeway (v$(VER_CLEAN))"
 	@GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath \
 		-ldflags="$(LDFLAGS) -X main.version=$(VER_CLEAN)" \
-		-o antiwall ./cmd
+		-o edgeway ./cmd
 
 dmg: macos
 	@set -e; \
@@ -51,11 +51,11 @@ dmg: macos
 	echo "==> Packaging $(MAC_DMG) (v$$ver, $(MAC_ARCH))"; \
 	dmg_root="$(APP_OUT)/dmg"; \
 	stage="$$dmg_root/stage"; \
-	app="$$stage/antiwall.app"; \
+	app="$$stage/edgeway.app"; \
 	rm -rf "$$dmg_root" "$(MAC_DMG)"; \
 	mkdir -p "$$app/Contents/MacOS" "$$app/Contents/Resources"; \
-	cp antiwall "$$app/Contents/MacOS/antiwall"; \
-	chmod 755 "$$app/Contents/MacOS/antiwall"; \
+	cp edgeway "$$app/Contents/MacOS/edgeway"; \
+	chmod 755 "$$app/Contents/MacOS/edgeway"; \
 	if [ -f "$(MAC_ICON_SRC)" ]; then \
 		sips -s format icns "$(MAC_ICON_SRC)" --out "$$app/Contents/Resources/AppIcon.icns" >/dev/null; \
 	fi; \
@@ -65,12 +65,12 @@ dmg: macos
 		'<plist version="1.0">' \
 		'<dict>' \
 		'  <key>CFBundleDevelopmentRegion</key><string>en</string>' \
-		'  <key>CFBundleDisplayName</key><string>antiwall</string>' \
-		'  <key>CFBundleExecutable</key><string>antiwall</string>' \
+		'  <key>CFBundleDisplayName</key><string>edgeway</string>' \
+		'  <key>CFBundleExecutable</key><string>edgeway</string>' \
 		'  <key>CFBundleIconFile</key><string>AppIcon</string>' \
-		'  <key>CFBundleIdentifier</key><string>v.antiwall</string>' \
+		'  <key>CFBundleIdentifier</key><string>v.edgeway</string>' \
 		'  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
-		'  <key>CFBundleName</key><string>antiwall</string>' \
+		'  <key>CFBundleName</key><string>edgeway</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
 		'  <key>CFBundleShortVersionString</key><string>'"$$ver"'</string>' \
 		'  <key>CFBundleVersion</key><string>'"$$code"'</string>' \
@@ -81,14 +81,14 @@ dmg: macos
 		'</plist>' > "$$app/Contents/Info.plist"; \
 	codesign --force --deep --sign - "$$app" >/dev/null 2>&1 || true; \
 	ln -s /Applications "$$stage/Applications"; \
-	hdiutil create -quiet -volname "antiwall $$ver" -srcfolder "$$stage" -ov -format UDZO "$(MAC_DMG)"; \
+	hdiutil create -quiet -volname "edgeway $$ver" -srcfolder "$$stage" -ov -format UDZO "$(MAC_DMG)"; \
 	echo "==> Done: $(MAC_DMG) ($$(du -h "$(MAC_DMG)" | awk '{print $$1}')) v$$ver"
 
 win:
-	@echo "==> Building antiwall.exe (v$(VER_CLEAN))"
+	@echo "==> Building edgeway.exe (v$(VER_CLEAN))"
 	@CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) go build -trimpath \
 		-ldflags="$(LDFLAGS) -H=windowsgui -X main.version=$(VER_CLEAN)" \
-		-o antiwall.exe ./cmd
+		-o edgeway.exe ./cmd
 
 # Incremental Android APK pipeline:
 #   1. Go/HTML sources  -> app/libs/antiwall.aar      (only runs gomobile bind when Go/HTML changes)
@@ -193,4 +193,4 @@ test:
 	go test -race ./...
 
 clean:
-	rm -rf antiwall antiwall.exe $(MAC_DMG) $(APP_OUT) app/libs $(APK) $(APK).idsig
+	rm -rf edgeway edgeway.exe $(MAC_DMG) $(APP_OUT) app/libs $(APK) $(APK).idsig

@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"encoding/json"
@@ -200,7 +200,7 @@ func atomicWritePrivateFile(path string, data []byte) error {
 			return err
 		}
 	}
-	f, err := os.CreateTemp(dir, ".antiwall-state-*.tmp")
+	f, err := os.CreateTemp(dir, ".edgeway-state-*.tmp")
 	if err != nil {
 		return err
 	}

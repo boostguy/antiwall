@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"bufio"
@@ -637,5 +637,31 @@ func TestWebHidesSystemProxyWhenConfigured(t *testing.T) {
 	}
 	if !strings.Contains(rec2.Body.String(), "System proxy") {
 		t.Fatalf("HideSystemProxy=false should render System proxy section on desktop")
+	}
+}
+
+func TestWebHidesCurlTestWhenConfigured(t *testing.T) {
+	wHidden := NewWebServer(WebConfig{HideCurlTest: true})
+	rec := httptest.NewRecorder()
+	wHidden.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / (HideCurlTest=true) status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `action="/test"`) || strings.Contains(body, "curl -x socks5h://") {
+		t.Fatalf("HideCurlTest=true must omit curl test form and hint, got:\n%s", body)
+	}
+	if !strings.Contains(body, `action="/tools/edge-ips"`) || !strings.Contains(body, "Update Edge IPs") {
+		t.Fatalf("HideCurlTest=true must still render Update Edge IPs tool")
+	}
+
+	wShown := NewWebServer(WebConfig{HideCurlTest: false})
+	rec2 := httptest.NewRecorder()
+	wShown.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET / (HideCurlTest=false) status = %d", rec2.Code)
+	}
+	if !strings.Contains(rec2.Body.String(), `action="/test"`) || !strings.Contains(rec2.Body.String(), "curl -x socks5h://") {
+		t.Fatalf("HideCurlTest=false should render curl test form and hint on desktop")
 	}
 }

@@ -1,4 +1,4 @@
-// Package mobile exposes the antiwall SOCKS5 + tun2socks VPN engine to Android.
+// Package mobile exposes the edgeway SOCKS5 + tun2socks VPN engine to Android.
 // It is built with `gomobile bind` and driven by the Android VPN UI in app/.
 package mobile
 
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	aaw "github.com/boostguy/antiwall"
+	"github.com/boostguy/edgeway"
 )
 
 const (
@@ -21,12 +21,12 @@ const (
 
 var (
 	mu       sync.Mutex
-	server   *aaw.SOCKSServer
-	webSrv   *aaw.WebServer
+	server   *edgeway.SOCKSServer
+	webSrv   *edgeway.WebServer
 	listener net.Listener
-	state    *aaw.StateStore
+	state    *edgeway.StateStore
 	vpnEng   *tunBridge
-	logs     = aaw.NewMemLog(logLines, nil)
+	logs     = edgeway.NewMemLog(logLines, nil)
 )
 
 // Start launches the local SOCKS5/HTTP/web relay on addr without attaching a
@@ -36,13 +36,13 @@ func Start(addr, stateFile string) error {
 	return startCore(addr, stateFile)
 }
 
-// StartVPN launches the local antiwall relay on addr and attaches
+// StartVPN launches the local edgeway relay on addr and attaches
 // xjasonlyu/tun2socks to the Android VpnService TUN file descriptor tunFd.
 // Saved SS link, ss_enabled, and forced-fallback domains are loaded from stateFile.
 // Ownership of tunFd transfers to tun2socks (which closes it on Stop).
 func StartVPN(tunFd int, mtu int, addr, stateFile string) error {
 	if tunFd < 0 {
-		return fmt.Errorf("antiwall: invalid TUN fd %d", tunFd)
+		return fmt.Errorf("edgeway: invalid TUN fd %d", tunFd)
 	}
 	if mtu <= 0 {
 		mtu = 1500
@@ -54,7 +54,7 @@ func StartVPN(tunFd int, mtu int, addr, stateFile string) error {
 	}
 
 	listenAddr := Addr()
-	dialAddr := aaw.LocalDialAddr(listenAddr)
+	dialAddr := edgeway.LocalDialAddr(listenAddr)
 	eng, err := startTunBridge(tunFd, mtu, dialAddr)
 	if err != nil {
 		Stop()
@@ -73,25 +73,25 @@ func startCore(addr, stateFile string) error {
 		addr = defaultAddr
 	}
 	if stateFile == "" {
-		stateFile = aaw.DefaultStatePath
+		stateFile = edgeway.DefaultStatePath
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
 	if server != nil {
-		return errors.New("antiwall: already running")
+		return errors.New("edgeway: already running")
 	}
 
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return err
 	}
-	aaw.SetStats(st.Stats())
+	edgeway.SetStats(st.Stats())
 	saved := st.Settings()
 
 	ssLink := strings.TrimSpace(saved.SS)
 	ssEnabled := saved.IsSSEnabled()
-	upstream, err := aaw.ParseUpstreamProxy(ssLink)
+	upstream, err := edgeway.ParseUpstreamProxy(ssLink)
 	if err != nil {
 		_, _ = fmt.Fprintf(logs, "ignoring invalid saved ss link: %v\n", err)
 		ssLink = ""
@@ -100,9 +100,9 @@ func startCore(addr, stateFile string) error {
 	}
 
 	const cacheTTL = 10 * time.Minute
-	rc, err := aaw.OpenResolverCache(aaw.CacheConfig{
+	rc, err := edgeway.OpenResolverCache(edgeway.CacheConfig{
 		Cache:          st.Cache(),
-		DNSServers:     aaw.DefaultDNSServers,
+		DNSServers:     edgeway.DefaultDNSServers,
 		Port:           443,
 		ConnectTimeout: 1500 * time.Millisecond,
 		DNSTimeout:     800 * time.Millisecond,
@@ -113,7 +113,7 @@ func startCore(addr, stateFile string) error {
 		return err
 	}
 
-	host, port, err := aaw.SplitHostPortDefault(addr, 1080)
+	host, port, err := edgeway.SplitHostPortDefault(addr, 1080)
 	if err != nil {
 		return err
 	}
@@ -123,37 +123,38 @@ func startCore(addr, stateFile string) error {
 		activeUpstream = upstream.String()
 	}
 
-	w := aaw.NewWebServer(aaw.WebConfig{
+	w := edgeway.NewWebServer(edgeway.WebConfig{
 		State:           st,
 		Resolver:        rc,
 		Stats:           st.Stats(),
 		Logs:            logs,
-		PolicyMode:      aaw.PolicyWork,
+		PolicyMode:      edgeway.PolicyWork,
 		Upstream:        activeUpstream,
 		StateFile:       stateFile,
 		AutoUpdate:      false,
 		HideSystemProxy: true,
+		HideCurlTest:    true,
 		CacheTTL:        cacheTTL,
-		DNSServers:      aaw.DefaultDNSServers,
+		DNSServers:      edgeway.DefaultDNSServers,
 		SOCKSHost:       host,
 		SOCKSPort:       port,
 	})
 
-	s := aaw.NewSOCKSServer(aaw.SOCKSConfig{
+	s := edgeway.NewSOCKSServer(edgeway.SOCKSConfig{
 		Addr:                 addr,
 		Resolver:             rc,
-		Seeds:                aaw.DefaultGoogleSeeds,
-		FocusDomains:         aaw.DefaultFocusDomains(),
-		PolicyMode:           aaw.PolicyWork,
+		Seeds:                edgeway.DefaultGoogleSeeds,
+		FocusDomains:         edgeway.DefaultFocusDomains(),
+		PolicyMode:           edgeway.PolicyWork,
 		CustomForcedFallback: saved.ForcedFallback,
 		DialTimeout:          5 * time.Second,
 		HelloTimeout:         3 * time.Second,
 		TLSRaceTimeout:       2500 * time.Millisecond,
 		CacheTTL:             cacheTTL,
-		DNSServers:           aaw.DefaultDNSServers,
+		DNSServers:           edgeway.DefaultDNSServers,
 		DNSTimeout:           800 * time.Millisecond,
 		UpstreamProxy:        ssLink,
-		UpstreamEnabled:      aaw.BoolPtr(ssEnabled),
+		UpstreamEnabled:      edgeway.BoolPtr(ssEnabled),
 		WebHandler:           w.Handler(),
 		LogWriter:            logs,
 	})
@@ -178,9 +179,9 @@ func persistLocked() {
 	if state == nil || server == nil {
 		return
 	}
-	state.SetSettings(aaw.AppSettings{
+	state.SetSettings(edgeway.AppSettings{
 		SS:             server.UpstreamSpec(),
-		SSEnabled:      aaw.BoolPtr(server.SSEnabledSetting()),
+		SSEnabled:      edgeway.BoolPtr(server.SSEnabledSetting()),
 		Addr:           server.ListenAddr(),
 		ForcedFallback: server.CustomForcedFallbackDomains(),
 	})
@@ -250,7 +251,7 @@ func LocalAddr() string {
 	if a == "" {
 		return defaultAddr
 	}
-	return aaw.LocalDialAddr(a)
+	return edgeway.LocalDialAddr(a)
 }
 
 // AllowLAN reports whether the relay is listening on all Wi-Fi/LAN interfaces
@@ -272,7 +273,7 @@ func LANProxyAddrs() string {
 	if a == "" {
 		return ""
 	}
-	return strings.Join(aaw.LANProxyAddrs(a), ", ")
+	return strings.Join(edgeway.LANProxyAddrs(a), ", ")
 }
 
 // SetListenAddr live-rebinds the proxy listener (e.g. "127.0.0.1:1080" <->
@@ -282,7 +283,7 @@ func SetListenAddr(addr string) error {
 	srv := server
 	mu.Unlock()
 	if srv == nil {
-		return errors.New("antiwall: not running")
+		return errors.New("edgeway: not running")
 	}
 	if err := srv.SetListenAddr(addr); err != nil {
 		return err
@@ -312,7 +313,7 @@ func HasSSLink(stateFile string) bool {
 	if srv != nil {
 		return srv.HasStoredUpstream()
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return false
 	}
@@ -328,7 +329,7 @@ func SSRunning(stateFile string) bool {
 	if srv != nil {
 		return srv.UpstreamEnabled()
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return false
 	}
@@ -344,7 +345,7 @@ func SSLabel(stateFile string) string {
 	if srv != nil {
 		return srv.StoredUpstreamLabel()
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return ""
 	}
@@ -352,7 +353,7 @@ func SSLabel(stateFile string) string {
 	if raw == "" {
 		return ""
 	}
-	up, err := aaw.ParseUpstreamProxy(raw)
+	up, err := edgeway.ParseUpstreamProxy(raw)
 	if err != nil {
 		return ""
 	}
@@ -366,7 +367,7 @@ func SetSSLink(stateFile, link string) (string, error) {
 	if link == "" {
 		return "", errors.New("SS link is empty")
 	}
-	up, err := aaw.ParseUpstreamProxy(link)
+	up, err := edgeway.ParseUpstreamProxy(link)
 	if err != nil {
 		return "", err
 	}
@@ -382,14 +383,14 @@ func SetSSLink(stateFile, link string) (string, error) {
 		mu.Unlock()
 		return up.String(), nil
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return "", err
 	}
 	cfg := st.Settings()
 	cfg.SS = link
 	if cfg.SSEnabled == nil {
-		cfg.SSEnabled = aaw.BoolPtr(true)
+		cfg.SSEnabled = edgeway.BoolPtr(true)
 	}
 	st.SetSettings(cfg)
 	if err := st.Save(); err != nil {
@@ -413,7 +414,7 @@ func StartSS(stateFile string) error {
 		mu.Unlock()
 		return nil
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return err
 	}
@@ -421,7 +422,7 @@ func StartSS(stateFile string) error {
 	if strings.TrimSpace(cfg.SS) == "" {
 		return errors.New("no SS link configured")
 	}
-	cfg.SSEnabled = aaw.BoolPtr(true)
+	cfg.SSEnabled = edgeway.BoolPtr(true)
 	st.SetSettings(cfg)
 	return st.Save()
 }
@@ -438,12 +439,12 @@ func StopSS(stateFile string) error {
 		mu.Unlock()
 		return nil
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return err
 	}
 	cfg := st.Settings()
-	cfg.SSEnabled = aaw.BoolPtr(false)
+	cfg.SSEnabled = edgeway.BoolPtr(false)
 	st.SetSettings(cfg)
 	return st.Save()
 }
@@ -460,13 +461,13 @@ func ClearSS(stateFile string) error {
 		mu.Unlock()
 		return nil
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return err
 	}
 	cfg := st.Settings()
 	cfg.SS = ""
-	cfg.SSEnabled = aaw.BoolPtr(true)
+	cfg.SSEnabled = edgeway.BoolPtr(true)
 	st.SetSettings(cfg)
 	return st.Save()
 }
@@ -487,11 +488,11 @@ func AddForcedFallback(stateFile, domain string) (string, error) {
 		mu.Unlock()
 		return d, nil
 	}
-	d, err := aaw.NormalizeDomainInput(domain)
+	d, err := edgeway.NormalizeDomainInput(domain)
 	if err != nil {
 		return "", err
 	}
-	st, err := aaw.OpenState(stateFile)
+	st, err := edgeway.OpenState(stateFile)
 	if err != nil {
 		return "", err
 	}
@@ -517,7 +518,7 @@ func UpdateEdgeIPs(stateFile string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	opts := aaw.DefaultEdgeUpdateOptions()
+	opts := edgeway.DefaultEdgeUpdateOptions()
 	opts.LogWriter = logs
 
 	mu.Lock()
@@ -529,7 +530,7 @@ func UpdateEdgeIPs(stateFile string) string {
 		opts.Cache = st.Cache()
 		opts.Stats = st.Stats()
 	} else if stateFile != "" {
-		if st2, err := aaw.OpenState(stateFile); err == nil {
+		if st2, err := edgeway.OpenState(stateFile); err == nil {
 			opts.Cache = st2.Cache()
 			opts.Stats = st2.Stats()
 			if extra := st2.Settings().ForcedFallback; len(extra) > 0 {
@@ -541,7 +542,7 @@ func UpdateEdgeIPs(stateFile string) string {
 		opts.ForcedFallback = srv.ForcedFallbackDomains()
 	}
 
-	rep := aaw.UpdateEdgeIPs(ctx, opts)
+	rep := edgeway.UpdateEdgeIPs(ctx, opts)
 	return rep.ShortSummary()
 }
 

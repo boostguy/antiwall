@@ -7,10 +7,16 @@ stats.json
 /antiwall.exe
 /antiwall.dmg
 /antiwall.app/
+/edgeway
+/edgeway.exe
+/edgeway.dmg
+/edgeway.app/
 app/build/
 app/libs/
 app/antiwall.apk
 app/antiwall.apk.idsig
+app/edgeway.apk
+app/edgeway.apk.idsig
 *.keystore
 *.jks
 .android-sign.mk

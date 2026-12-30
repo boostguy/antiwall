@@ -1,6 +1,6 @@
 //go:build windows
 
-package aaw
+package edgeway
 
 import (
 	"encoding/binary"

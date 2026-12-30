@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"bufio"
@@ -88,6 +88,7 @@ type FBEdgeOptions struct {
 	TLSTimeout         time.Duration
 	DNSTimeout         time.Duration
 	MaxFound           int
+	ECHConfigList      []byte    // optional ECHConfigList from HTTPS (TYPE 65) DNS RR
 	InsecureSkipVerify bool      // for unit tests using self-signed certs
 	LogWriter          io.Writer // optional progress log sink
 }
@@ -228,7 +229,7 @@ func FindFacebookEdges(ctx context.Context, opts FBEdgeOptions) FBEdgeReport {
 }
 
 // SeedFacebookEdgesIntoCache stores verified Facebook edge IPs into IPCache so
-// antiwall can immediately try them for Facebook domains.
+// edgeway can immediately try them for Facebook domains.
 func SeedFacebookEdgesIntoCache(cache *IPCache, edges []FBEdgeResult) int {
 	if cache == nil || len(edges) == 0 {
 		return 0
@@ -619,6 +620,10 @@ func UpdateEdgeIPs(ctx context.Context, opts EdgeUpdateOptions) EdgeUpdateReport
 				return
 			}
 
+			var echCfg []byte
+			if hasPublicDNSServer(opts.DNSServers) && !opts.InsecureSkipVerify {
+				echCfg = LookupECHConfig(ctx, grp.sni, opts.DNSTimeout)
+			}
 			probeOpts := FBEdgeOptions{
 				SNI:                grp.sni,
 				Port:               opts.Port,
@@ -634,6 +639,7 @@ func UpdateEdgeIPs(ctx context.Context, opts EdgeUpdateOptions) EdgeUpdateReport
 				TLSTimeout:         opts.TLSTimeout,
 				DNSTimeout:         opts.DNSTimeout,
 				MaxFound:           opts.MaxPerGroup,
+				ECHConfigList:      echCfg,
 				InsecureSkipVerify: opts.InsecureSkipVerify,
 			}
 
@@ -1016,74 +1022,94 @@ func verifyFBEdges(parent context.Context, cands []fbCandidate, opts FBEdgeOptio
 
 func probeFBEdge(ctx context.Context, c fbCandidate, opts FBEdgeOptions) (FBEdgeResult, bool) {
 	portStr := fmt.Sprint(opts.Port)
+	// When an ECHConfigList is available for opts.SNI (e.g. Cloudflare origins),
+	// try Go's native TLS 1.3 Encrypted ClientHello first so SNI is encrypted.
+	if len(opts.ECHConfigList) > 0 && ctx.Err() == nil {
+		if res, ok := probeFBEdgeAttempt(ctx, c, portStr, opts, TLSVer0304, opts.ECHConfigList); ok {
+			return res, true
+		}
+	}
 	for _, strat := range fbProbeStrategies {
 		if ctx.Err() != nil {
 			return FBEdgeResult{}, false
 		}
-		start := time.Now()
-		rawConn, err := (&net.Dialer{Timeout: opts.TLSTimeout}).DialContext(ctx, "tcp", net.JoinHostPort(c.ip, portStr))
-		if err != nil {
-			return FBEdgeResult{}, false
+		if res, ok := probeFBEdgeAttempt(ctx, c, portStr, opts, strat, nil); ok {
+			return res, true
 		}
-		_ = rawConn.SetDeadline(time.Now().Add(opts.TLSTimeout))
-
-		var wire net.Conn = rawConn
-		stratLabel := string(strat)
-		if strat != "" {
-			wire = &recordSplitConn{Conn: rawConn, host: opts.SNI, strat: strat}
-		} else {
-			stratLabel = "plain"
-		}
-
-		tc := tls.Client(wire, &tls.Config{
-			ServerName:         opts.SNI,
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: opts.InsecureSkipVerify,
-		})
-		if err := tc.HandshakeContext(ctx); err != nil {
-			_ = rawConn.Close()
-			continue
-		}
-
-		st := tc.ConnectionState()
-		cn := ""
-		if len(st.PeerCertificates) > 0 {
-			cn = st.PeerCertificates[0].Subject.CommonName
-			if !opts.InsecureSkipVerify && st.PeerCertificates[0].VerifyHostname(opts.SNI) != nil {
-				_ = tc.Close()
-				continue
-			}
-		} else if !opts.InsecureSkipVerify {
-			_ = tc.Close()
-			continue
-		}
-
-		req := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n", opts.SNI)
-		if _, err := tc.Write([]byte(req)); err != nil {
-			_ = tc.Close()
-			continue
-		}
-		resp, err := http.ReadResponse(bufio.NewReader(tc), &http.Request{Method: http.MethodHead})
-		_ = tc.Close()
-		if err != nil {
-			continue
-		}
-		_ = resp.Body.Close()
-
-		lat := time.Since(start)
-		return FBEdgeResult{
-			IP:         c.ip,
-			Family:     c.family,
-			Source:     c.source,
-			Strategy:   stratLabel,
-			HTTPStatus: resp.Status,
-			CertCN:     cn,
-			TLSVersion: fbTLSVersionName(st.Version),
-			LatencyMS:  float64(lat.Microseconds()) / 1000.0,
-			Latency:    lat,
-		}, true
 	}
 	return FBEdgeResult{}, false
+}
+
+func probeFBEdgeAttempt(ctx context.Context, c fbCandidate, portStr string, opts FBEdgeOptions, strat TLSStrategy, echConfigs []byte) (FBEdgeResult, bool) {
+	start := time.Now()
+	rawConn, err := (&net.Dialer{Timeout: opts.TLSTimeout}).DialContext(ctx, "tcp", net.JoinHostPort(c.ip, portStr))
+	if err != nil {
+		return FBEdgeResult{}, false
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(opts.TLSTimeout))
+
+	var wire net.Conn = rawConn
+	stratLabel := string(strat)
+	if strat != "" {
+		wire = &recordSplitConn{Conn: rawConn, host: opts.SNI, strat: strat}
+	} else {
+		stratLabel = "plain"
+	}
+
+	tlsCfg := &tls.Config{
+		ServerName:         opts.SNI,
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: opts.InsecureSkipVerify,
+	}
+	if len(echConfigs) > 0 {
+		tlsCfg.MinVersion = tls.VersionTLS13
+		tlsCfg.EncryptedClientHelloConfigList = echConfigs
+		stratLabel = "ech+" + stratLabel
+	}
+
+	tc := tls.Client(wire, tlsCfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+		return FBEdgeResult{}, false
+	}
+
+	st := tc.ConnectionState()
+	cn := ""
+	if len(st.PeerCertificates) > 0 {
+		cn = st.PeerCertificates[0].Subject.CommonName
+		if !opts.InsecureSkipVerify && st.PeerCertificates[0].VerifyHostname(opts.SNI) != nil {
+			_ = tc.Close()
+			return FBEdgeResult{}, false
+		}
+	} else if !opts.InsecureSkipVerify {
+		_ = tc.Close()
+		return FBEdgeResult{}, false
+	}
+
+	req := fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n", opts.SNI)
+	if _, err := tc.Write([]byte(req)); err != nil {
+		_ = tc.Close()
+		return FBEdgeResult{}, false
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tc), &http.Request{Method: http.MethodHead})
+	_ = tc.Close()
+	if err != nil {
+		return FBEdgeResult{}, false
+	}
+	_ = resp.Body.Close()
+
+	lat := time.Since(start)
+	return FBEdgeResult{
+		IP:         c.ip,
+		Family:     c.family,
+		Source:     c.source,
+		Strategy:   stratLabel,
+		HTTPStatus: resp.Status,
+		CertCN:     cn,
+		TLSVersion: fbTLSVersionName(st.Version),
+		LatencyMS:  float64(lat.Microseconds()) / 1000.0,
+		Latency:    lat,
+	}, true
 }
 
 func fbTLSVersionName(v uint16) string {

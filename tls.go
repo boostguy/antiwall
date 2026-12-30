@@ -1,7 +1,8 @@
-package aaw
+package edgeway
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -348,9 +349,20 @@ func FilterReachablePort(ips []string, port int, timeout time.Duration) []string
 	return out
 }
 
-// ResolveCandidates collects IPv4 A records for domain using step-1
-// CircumVolve DNS evasion queries. The system resolver is never used.
+// ResolveCandidates collects IPv4 A records for domain using encrypted DNS
+// (DoH/DoQ when reachable via edge IPs) raced with CircumVolve UDP DNS evasion.
+// The OS system resolver is never used.
 func ResolveCandidates(domain string, servers []string, timeout time.Duration) []string {
+	var dohCh chan []string
+	if hasPublicDNSServer(servers) {
+		dohCh = make(chan []string, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			dohCh <- defaultEncryptedDNS.ResolveIPs(ctx, domain, 1, timeout)
+		}()
+	}
+
 	runWave := func(strats []DNSStrategy) []string {
 		var valid []string
 		for _, srv := range servers {
@@ -422,18 +434,50 @@ func ResolveCandidates(domain string, servers []string, timeout time.Duration) [
 		return res
 	}
 
+	mergeDoH := func(udpIPs []string, waitDoH bool) []string {
+		if dohCh == nil {
+			return udpIPs
+		}
+		var dohIPs []string
+		if waitDoH {
+			dohIPs = <-dohCh
+		} else {
+			select {
+			case dohIPs = <-dohCh:
+			default:
+			}
+		}
+		if len(dohIPs) == 0 {
+			return udpIPs
+		}
+		// Prefer encrypted DoH/DoQ answers first, then deduplicated UDP evasion answers.
+		return appendUnique(dohIPs, udpIPs...)
+	}
+
 	if out := runWave([]DNSStrategy{DNSSingleFwdPtr}); len(out) > 0 {
-		return out
+		return mergeDoH(out, false)
 	}
 	if out := runWave([]DNSStrategy{DNSPointerChain}); len(out) > 0 {
-		return out
+		return mergeDoH(out, false)
 	}
-	return runWave([]DNSStrategy{DNSMultiQPtrAAAA, DNSMultiQPtrA, DNSMultiQQClass})
+	out := runWave([]DNSStrategy{DNSMultiQPtrAAAA, DNSMultiQPtrA, DNSMultiQQClass})
+	return mergeDoH(out, len(out) == 0)
 }
 
-// ResolveCandidatesAAAA collects IPv6 AAAA records for domain using step-1
-// CircumVolve DNS evasion queries. The system resolver is never used.
+// ResolveCandidatesAAAA collects IPv6 AAAA records for domain using encrypted
+// DNS (DoH/DoQ when reachable via edge IPs) raced with CircumVolve UDP DNS
+// evasion. The OS system resolver is never used.
 func ResolveCandidatesAAAA(domain string, servers []string, timeout time.Duration) []string {
+	var dohCh chan []string
+	if hasPublicDNSServer(servers) {
+		dohCh = make(chan []string, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			dohCh <- defaultEncryptedDNS.ResolveIPs(ctx, domain, 28, timeout)
+		}()
+	}
+
 	runWave := func(strats []DNSStrategy) []string {
 		var valid []string
 		for _, srv := range servers {
@@ -508,10 +552,30 @@ func ResolveCandidatesAAAA(domain string, servers []string, timeout time.Duratio
 		return res
 	}
 
-	if out := runWave([]DNSStrategy{DNSSingleFwdPtr}); len(out) > 0 {
-		return out
+	mergeDoH := func(udpIPs []string, waitDoH bool) []string {
+		if dohCh == nil {
+			return udpIPs
+		}
+		var dohIPs []string
+		if waitDoH {
+			dohIPs = <-dohCh
+		} else {
+			select {
+			case dohIPs = <-dohCh:
+			default:
+			}
+		}
+		if len(dohIPs) == 0 {
+			return udpIPs
+		}
+		return appendUnique(dohIPs, udpIPs...)
 	}
-	return runWave([]DNSStrategy{DNSPointerChain})
+
+	if out := runWave([]DNSStrategy{DNSSingleFwdPtr}); len(out) > 0 {
+		return mergeDoH(out, false)
+	}
+	out := runWave([]DNSStrategy{DNSPointerChain})
+	return mergeDoH(out, len(out) == 0)
 }
 
 // hasGlobalIPv6 reports whether any active non-loopback local network interface

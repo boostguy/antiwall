@@ -44,7 +44,7 @@ func trayIconBytes() []byte {
 }
 
 // attachParentConsole re-attaches stdout/stderr to the parent cmd/PowerShell
-// console when antiwall.exe is built with -H=windowsgui and invoked from a
+// console when edgeway.exe is built with -H=windowsgui and invoked from a
 // terminal. When double-clicked from Explorer, AttachConsole returns false and
 // no console window is created.
 func attachParentConsole() bool {
@@ -72,7 +72,7 @@ func hasValidStdHandle(which uint32) bool {
 func showFatalError(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
 	if !consoleAttached.Load() {
-		titlePtr, _ := syscall.UTF16PtrFromString("antiwall")
+		titlePtr, _ := syscall.UTF16PtrFromString("edgeway")
 		msgPtr, _ := syscall.UTF16PtrFromString(msg)
 		if titlePtr != nil && msgPtr != nil {
 			_, _, _ = procMessageBoxW.Call(

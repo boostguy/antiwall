@@ -4,17 +4,17 @@ import (
 	"reflect"
 	"testing"
 
-	aaw "github.com/boostguy/antiwall"
+	"github.com/boostguy/edgeway"
 )
 
 func TestResolveStartupSettings(t *testing.T) {
 	const savedSS = "ss://chacha20-ietf-poly1305:saved-secret@203.0.113.5:443"
 	const cliSS = "ss://aes-256-gcm:cli-secret@203.0.113.6:8388"
 
-	saved := aaw.AppSettings{
+	saved := edgeway.AppSettings{
 		Policy:         "work",
 		SS:             savedSS,
-		SSEnabled:      aaw.BoolPtr(false),
+		SSEnabled:      edgeway.BoolPtr(false),
 		Addr:           "0.0.0.0:1080",
 		ForcedFallback: []string{"api.example.com"},
 	}
@@ -24,12 +24,12 @@ func TestResolveStartupSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore from saved: %v", err)
 	}
-	if pol != aaw.PolicyWork || ss != savedSS || up == nil || ssEn || addr != "0.0.0.0:1080" || !reflect.DeepEqual(forced, []string{"api.example.com"}) {
+	if pol != edgeway.PolicyWork || ss != savedSS || up == nil || ssEn || addr != "0.0.0.0:1080" || !reflect.DeepEqual(forced, []string{"api.example.com"}) {
 		t.Fatalf("got pol=%q ss=%q up=%v ssEn=%v addr=%q forced=%v", pol, ss, up, ssEn, addr, forced)
 	}
 
 	// 2. Legacy saved state without ss_enabled defaults ss_enabled to true.
-	legacy := aaw.AppSettings{SS: savedSS}
+	legacy := edgeway.AppSettings{SS: savedSS}
 	_, ss, up, ssEn, _, _, err = resolveStartupSettings(legacy, map[string]bool{}, "work", "", "127.0.0.1:1080")
 	if err != nil {
 		t.Fatalf("legacy saved: %v", err)
@@ -43,7 +43,7 @@ func TestResolveStartupSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cli override: %v", err)
 	}
-	if pol != aaw.PolicyWork || ss != cliSS || up == nil || !ssEn || addr != "127.0.0.1:2080" {
+	if pol != edgeway.PolicyWork || ss != cliSS || up == nil || !ssEn || addr != "127.0.0.1:2080" {
 		t.Fatalf("got pol=%q ss=%q up=%v ssEn=%v addr=%q", pol, ss, up, ssEn, addr)
 	}
 
@@ -57,17 +57,17 @@ func TestResolveStartupSettings(t *testing.T) {
 	}
 
 	// 5. Corrupt saved settings degrade gracefully instead of crashing startup.
-	corrupt := aaw.AppSettings{Policy: "bogus", SS: "ss://bad-uri"}
+	corrupt := edgeway.AppSettings{Policy: "bogus", SS: "ss://bad-uri"}
 	pol, ss, up, ssEn, addr, _, err = resolveStartupSettings(corrupt, map[string]bool{}, "work", "", "127.0.0.1:1080")
 	if err != nil {
 		t.Fatalf("corrupt saved settings should degrade safely, got err: %v", err)
 	}
-	if pol != aaw.PolicyWork || ss != "" || up != nil || !ssEn || addr != "127.0.0.1:1080" {
+	if pol != edgeway.PolicyWork || ss != "" || up != nil || !ssEn || addr != "127.0.0.1:1080" {
 		t.Fatalf("unexpected fallback: pol=%q ss=%q up=%v ssEn=%v addr=%q", pol, ss, up, ssEn, addr)
 	}
 
 	// 6. Invalid explicit CLI flag still returns an error.
-	if _, _, _, _, _, _, err := resolveStartupSettings(aaw.AppSettings{}, map[string]bool{"ss": true}, "work", "ss://bad-uri", "127.0.0.1:1080"); err == nil {
+	if _, _, _, _, _, _, err := resolveStartupSettings(edgeway.AppSettings{}, map[string]bool{"ss": true}, "work", "ss://bad-uri", "127.0.0.1:1080"); err == nil {
 		t.Fatalf("invalid explicit -ss must fail")
 	}
 }

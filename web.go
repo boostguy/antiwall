@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"context"
@@ -31,6 +31,7 @@ type WebConfig struct {
 	StateFile       string
 	AutoUpdate      bool
 	HideSystemProxy bool
+	HideCurlTest    bool
 	CacheTTL        time.Duration
 	DNSServers []string
 	SOCKSHost  string
@@ -196,6 +197,8 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	showSystemProxy := !w.cfg.HideSystemProxy && runtime.GOOS != "android"
+	showCurlTest := !w.cfg.HideCurlTest && runtime.GOOS != "android"
+	encDNS := DefaultEncryptedDNSStats()
 
 	data := struct {
 		Now             time.Time
@@ -214,6 +217,8 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		StateFile       string
 		AutoUpdate      bool
 		ShowSystemProxy bool
+		ShowCurlTest    bool
+		EncryptedDNS    EncryptedDNSStats
 		LogCount        int
 		LogMax          int
 		DNSServers      string
@@ -240,6 +245,8 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		StateFile:       stateFile,
 		AutoUpdate:      w.cfg.AutoUpdate,
 		ShowSystemProxy: showSystemProxy,
+		ShowCurlTest:    showCurlTest,
+		EncryptedDNS:    encDNS,
 		LogCount:        logCount,
 		LogMax:          logMax,
 		DNSServers:      strings.Join(dnsServers, ", "),
@@ -540,7 +547,7 @@ func (w *WebServer) test(rw http.ResponseWriter, r *http.Request) {
 		redirectMsg(rw, "error", err.Error())
 		return
 	}
-	req.Header.Set("User-Agent", "antiwall-test/1.0")
+	req.Header.Set("User-Agent", "edgeway-test/1.0")
 
 	client := &http.Client{
 		Transport: &http.Transport{

@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"bufio"
@@ -749,7 +749,7 @@ func LANProxyAddrs(listenAddr string) []string {
 		if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
 			return
 		}
-		// Skip antiwall's own Android TUN subnet 10.233.233.x.
+		// Skip edgeway's own Android TUN subnet 10.233.233.x.
 		if ip4[0] == 10 && ip4[1] == 233 && ip4[2] == 233 {
 			return
 		}
@@ -992,15 +992,24 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	}
 
 	sni := ""
+	hasECH := false
 	if isTLS {
 		sni = tlsFlightSNI(records)
+		hasECH = tlsFlightHasECH(records)
 	}
 
 	target := dstHost
 	focus := dstFocus
-	if isFocusDomain(sni, s.focus) {
-		target = sni
-		focus = true
+	// When client uses ECH (extension 0xfe0d), the visible outer SNI is the
+	// public cover name (e.g. cloudflare-ech.com), not the real destination.
+	// Never let the outer ECH cover name override a real hostname in dstHost.
+	if !hasECH {
+		if isFocusDomain(sni, s.focus) {
+			target = sni
+			focus = true
+		} else if sni != "" && net.ParseIP(dstHost) != nil {
+			target = sni
+		}
 	} else if sni != "" && net.ParseIP(dstHost) != nil {
 		target = sni
 	}
@@ -1113,7 +1122,11 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 		defer up.Close()
 		ip := remoteIP(up)
 		s.setStrategy(target, strat)
-		s.logOutcomeMode(ModeBreak, target, pol, ip, totalLat, true, fmt.Sprintf("%s via %s", strat, up.RemoteAddr()))
+		detail := fmt.Sprintf("%s via %s", strat, up.RemoteAddr())
+		if hasECH {
+			detail = fmt.Sprintf("%s (ech) via %s", strat, up.RemoteAddr())
+		}
+		s.logOutcomeMode(ModeBreak, target, pol, ip, totalLat, true, detail)
 		if _, err := client.Write(first); err != nil {
 			return
 		}
@@ -2074,6 +2087,16 @@ func tlsFlightSNI(records [][]byte) string {
 		}
 	}
 	return clientHelloSNI(hs)
+}
+
+func tlsFlightHasECH(records [][]byte) bool {
+	var hs []byte
+	for _, r := range records {
+		if len(r) >= 5 {
+			hs = append(hs, r[5:]...)
+		}
+	}
+	return clientHelloHasECH(hs)
 }
 
 type onlyWriter struct{ io.Writer }

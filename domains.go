@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// PolicyMode selects how antiwall handles forced-fallback domains:
+// PolicyMode selects how edgeway handles forced-fallback domains:
 //   - PolicyWork ("work" / "1"): 3-tier bypass/break/fallback plus a list of
 //     domains forced directly to the upstream Shadowsocks/SOCKS5 fallback.
 //   - PolicyNone ("none" / "2"): 3-tier bypass/break/fallback with no forced
@@ -320,7 +320,7 @@ func IsGitHubWebDomain(domain string) bool {
 // githubWebSeeds are official GitHub web frontend IPs (Asia-Pacific edges
 // first, then US/EU). Because DNS for github.com returns only one IP at a time
 // (which can be intermittently throttled or blackholed), seeding multiple
-// verified edges lets antiwall immediately fail over to a fast healthy edge.
+// verified edges lets edgeway immediately fail over to a fast healthy edge.
 var githubWebSeeds = []string{
 	"20.205.243.166", // Singapore (Southeast Asia)
 	"20.6.7.17",      // Asia

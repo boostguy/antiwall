@@ -54,10 +54,10 @@ func runWithTray(cfg trayConfig, runServer func() error) error {
 		}
 		systray.SetTooltip(cfg.Tooltip)
 
-		mSetting := systray.AddMenuItem("Open Setting", "Open antiwall stats & settings in browser")
-		mLog := systray.AddMenuItem("Log", "Open antiwall live logs in browser")
+		mSetting := systray.AddMenuItem("Open Setting", "Open edgeway stats & settings in browser")
+		mLog := systray.AddMenuItem("Log", "Open edgeway live logs in browser")
 		systray.AddSeparator()
-		mQuit := systray.AddMenuItem("Quit", "Stop antiwall and restore system proxy")
+		mQuit := systray.AddMenuItem("Quit", "Stop edgeway and restore system proxy")
 
 		go func() {
 			for {

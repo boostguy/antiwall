@@ -1,6 +1,6 @@
 //go:build darwin
 
-package aaw
+package edgeway
 
 import (
 	"fmt"

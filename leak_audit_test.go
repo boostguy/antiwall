@@ -1,4 +1,4 @@
-package aaw
+package edgeway
 
 import (
 	"bufio"
@@ -488,6 +488,7 @@ func TestAuditStaticNoForbiddenLeakAPIs(t *testing.T) {
 		"tls.go",
 		"dns.go",
 		"dns_responder.go",
+		"doh_ech.go",
 		"china.go",
 		"cache.go",
 		"state.go",

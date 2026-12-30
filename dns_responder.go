@@ -1,6 +1,7 @@
-package aaw
+package edgeway
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -64,8 +65,23 @@ func HandleDNSQuery(query []byte, dnsServers []string, timeout time.Duration) ([
 		return buildDNSResponse(query, q, nil), nil
 	}
 
-	// Suppress HTTPS/SVCB (65) on foreign domains so Chrome/YouTube stay on TCP/443.
-	if q.QType == 65 {
+	// Handle HTTPS/SVCB (65) on foreign domains: fetch via DoH/DoQ and return
+	// ONLY ECH-carrying records with HTTP/3 (h3) ALPN stripped so browsers enable
+	// Encrypted ClientHello natively over TCP/TLS without stalling on blocked QUIC.
+	// Non-ECH domains (e.g. YouTube) return empty NOERROR.
+	if q.QType == dnsTypeHTTPS {
+		if hasPublicDNSServer(dnsServers) {
+			echTimeout := timeout
+			if echTimeout > 900*time.Millisecond {
+				echTimeout = 900 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), echTimeout)
+			recs, _ := defaultEncryptedDNS.LookupHTTPS(ctx, host, echTimeout)
+			cancel()
+			if len(recs) > 0 {
+				return BuildSanitizedHTTPSResponse(query, q, recs), nil
+			}
+		}
 		return buildDNSResponse(query, q, nil), nil
 	}
 

@@ -14,27 +14,27 @@ import (
 	"syscall"
 	"time"
 
-	aaw "github.com/boostguy/antiwall"
+	"github.com/boostguy/edgeway"
 )
 
-var version = "1.0.dev"
+var version = "1.2.dev"
 
 func main() {
 	attachParentConsole()
 	flag.CommandLine.SetOutput(os.Stderr)
 
-	showVersion := flag.Bool("version", false, "print antiwall version and exit")
+	showVersion := flag.Bool("version", false, "print edgeway version and exit")
 	policyFlag := flag.String("policy", "work", "routing policy: 1|work (3-tier + forced-fallback domains) or 2|none (3-tier without forced-fallback domains)")
 	ssFlag := flag.String("ss", "", "fallback proxy link: ss://method:pass@host:port (AEAD) or socks5://host:port (empty disables fallback)")
 	updateFlag := flag.Bool("update", true, "update OS system HTTP and HTTPS proxy (macOS Wi-Fi / Windows Internet Settings) to -addr on startup and disable on exit")
 	trayFlag := flag.Bool("tray", defaultTrayEnabled, "show system tray / menu bar icon with Open Setting / Log / Quit menu (Windows & macOS)")
-	logLines := flag.Int("log", aaw.DefaultMaxLogLines, "maximum number of log lines retained in memory (viewable at /logs; 0 disables buffering)")
+	logLines := flag.Int("log", edgeway.DefaultMaxLogLines, "maximum number of log lines retained in memory (viewable at /logs; 0 disables buffering)")
 	addr := flag.String("addr", "127.0.0.1:1080", "listen address for HTTP/HTTPS/SOCKS5 proxy and web UI (/stats, /logs)")
-	stateFile := flag.String("state", aaw.DefaultStatePath, "unified state file storing IP cache and statistics (0600)")
+	stateFile := flag.String("state", edgeway.DefaultStatePath, "unified state file storing IP cache and statistics (0600)")
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("antiwall %s\n", version)
+		fmt.Printf("edgeway %s\n", version)
 		return
 	}
 
@@ -44,12 +44,12 @@ func main() {
 	})
 
 	resolvedStateFile := resolveStatePath(*stateFile)
-	state, err := aaw.OpenState(resolvedStateFile)
+	state, err := edgeway.OpenState(resolvedStateFile)
 	if err != nil {
 		showFatalError(fmt.Sprintf("open state: %v", err))
 		os.Exit(1)
 	}
-	aaw.SetStats(state.Stats())
+	edgeway.SetStats(state.Stats())
 	defer func() { _ = state.Save() }()
 
 	policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, err := resolveStartupSettings(
@@ -60,12 +60,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	focus := aaw.DefaultFocusDomains()
+	focus := edgeway.DefaultFocusDomains()
 
 	const cacheTTL = 10 * time.Minute
-	rc, err := aaw.OpenResolverCache(aaw.CacheConfig{
+	rc, err := edgeway.OpenResolverCache(edgeway.CacheConfig{
 		Cache:          state.Cache(),
-		DNSServers:     aaw.DefaultDNSServers,
+		DNSServers:     edgeway.DefaultDNSServers,
 		Port:           443,
 		ConnectTimeout: 1500 * time.Millisecond,
 		DNSTimeout:     800 * time.Millisecond,
@@ -77,9 +77,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	memLog := aaw.NewMemLog(*logLines, os.Stderr)
+	memLog := edgeway.NewMemLog(*logLines, os.Stderr)
 
-	host, port, err := aaw.SplitHostPortDefault(listenAddr, 1080)
+	host, port, err := edgeway.SplitHostPortDefault(listenAddr, 1080)
 	if err != nil {
 		showFatalError(fmt.Sprintf("addr: %v", err))
 		os.Exit(1)
@@ -101,7 +101,7 @@ func main() {
 		activeFallback = fmt.Sprintf("stopped (%s)", upstream.String())
 	}
 
-	webSrv := aaw.NewWebServer(aaw.WebConfig{
+	webSrv := edgeway.NewWebServer(edgeway.WebConfig{
 		State:      state,
 		Resolver:   rc,
 		Stats:      state.Stats(),
@@ -111,15 +111,15 @@ func main() {
 		StateFile:  resolvedStateFile,
 		AutoUpdate: *updateFlag,
 		CacheTTL:   cacheTTL,
-		DNSServers: aaw.DefaultDNSServers,
+		DNSServers: edgeway.DefaultDNSServers,
 		SOCKSHost:  host,
 		SOCKSPort:  port,
 	})
 
-	localAddr := aaw.LocalDialAddr(listenAddr)
+	localAddr := edgeway.LocalDialAddr(listenAddr)
 	proxyUpdated := false
 	if *updateFlag {
-		if err := aaw.SetWiFiHTTPProxyForAddr(localAddr, true); err != nil {
+		if err := edgeway.SetWiFiHTTPProxyForAddr(localAddr, true); err != nil {
 			fmt.Fprintf(os.Stderr, "system HTTP/HTTPS proxy: %v\n", err)
 		} else {
 			proxyUpdated = true
@@ -127,18 +127,18 @@ func main() {
 		}
 	}
 
-	fmt.Printf("antiwall %s listening on %s (ss=%s, log=%d lines, state=%s)\n",
+	fmt.Printf("edgeway %s listening on %s (ss=%s, log=%d lines, state=%s)\n",
 		version, listenAddr, activeFallback, *logLines, resolvedStateFile)
-	if lan := aaw.LANProxyAddrs(listenAddr); len(lan) > 0 {
+	if lan := edgeway.LANProxyAddrs(listenAddr); len(lan) > 0 {
 		fmt.Printf("Wi-Fi / LAN proxy: %s\n", strings.Join(lan, ", "))
 	}
 	fmt.Printf("web UI: http://%s/ (stats & test) | http://%s/logs\n",
 		localAddr, localAddr)
 
-	srv := aaw.NewSOCKSServer(aaw.SOCKSConfig{
+	srv := edgeway.NewSOCKSServer(edgeway.SOCKSConfig{
 		Addr:                 listenAddr,
 		Resolver:             rc,
-		Seeds:                aaw.DefaultGoogleSeeds,
+		Seeds:                edgeway.DefaultGoogleSeeds,
 		FocusDomains:         focus,
 		PolicyMode:           policyMode,
 		CustomForcedFallback: forcedDomains,
@@ -146,23 +146,23 @@ func main() {
 		HelloTimeout:         3 * time.Second,
 		TLSRaceTimeout:       2500 * time.Millisecond,
 		CacheTTL:             cacheTTL,
-		DNSServers:           aaw.DefaultDNSServers,
+		DNSServers:           edgeway.DefaultDNSServers,
 		DNSTimeout:           800 * time.Millisecond,
 		UpstreamProxy:        upstreamSpec,
-		UpstreamEnabled:      aaw.BoolPtr(ssEnabled),
+		UpstreamEnabled:      edgeway.BoolPtr(ssEnabled),
 		WebHandler:           webSrv.Handler(),
 		LogWriter:            memLog,
 	})
 	webSrv.SetProxy(srv)
 
 	persistLiveSettings := func() {
-		cfg := aaw.AppSettings{
+		cfg := edgeway.AppSettings{
 			SS:             srv.UpstreamSpec(),
-			SSEnabled:      aaw.BoolPtr(srv.SSEnabledSetting()),
+			SSEnabled:      edgeway.BoolPtr(srv.SSEnabledSetting()),
 			Addr:           srv.ListenAddr(),
 			ForcedFallback: srv.CustomForcedFallbackDomains(),
 		}
-		if srv.PolicyMode() != aaw.PolicyWork {
+		if srv.PolicyMode() != edgeway.PolicyWork {
 			cfg.Policy = string(srv.PolicyMode())
 		}
 		state.SetSettings(cfg)
@@ -176,7 +176,7 @@ func main() {
 		cleanupOnce.Do(func() {
 			shuttingDown.Store(true)
 			if proxyUpdated {
-				_ = aaw.SetWiFiHTTPProxyForAddr(localAddr, false)
+				_ = edgeway.SetWiFiHTTPProxyForAddr(localAddr, false)
 			}
 			persistLiveSettings()
 			_ = srv.Close()
@@ -193,7 +193,7 @@ func main() {
 
 	err = runWithTray(trayConfig{
 		Enabled:     *trayFlag,
-		Tooltip:     fmt.Sprintf("antiwall %s (%s)", version, localAddr),
+		Tooltip:     fmt.Sprintf("edgeway %s (%s)", version, localAddr),
 		SettingsURL: fmt.Sprintf("http://%s/", localAddr),
 		LogsURL:     fmt.Sprintf("http://%s/logs", localAddr),
 		OnQuit:      triggerShutdown,
@@ -214,21 +214,21 @@ func main() {
 // when an SS link is configured), while a saved ss_enabled=false is preserved
 // unless -ss is explicitly supplied on the command line.
 func resolveStartupSettings(
-	saved aaw.AppSettings,
+	saved edgeway.AppSettings,
 	explicit map[string]bool,
 	policyFlag, ssFlag, addrFlag string,
-) (aaw.PolicyMode, string, *aaw.UpstreamProxy, bool, string, []string, error) {
+) (edgeway.PolicyMode, string, *edgeway.UpstreamProxy, bool, string, []string, error) {
 	policyStr := policyFlag
 	if !explicit["policy"] && strings.TrimSpace(saved.Policy) != "" {
 		policyStr = saved.Policy
 	}
-	policyMode, err := aaw.ParsePolicyMode(policyStr)
+	policyMode, err := edgeway.ParsePolicyMode(policyStr)
 	if err != nil {
 		if explicit["policy"] {
 			return "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "ignoring invalid saved policy %q: %v\n", saved.Policy, err)
-		policyMode, err = aaw.ParsePolicyMode(policyFlag)
+		policyMode, err = edgeway.ParsePolicyMode(policyFlag)
 		if err != nil {
 			return "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
 		}
@@ -242,7 +242,7 @@ func resolveStartupSettings(
 			ssEnabled = saved.IsSSEnabled()
 		}
 	}
-	upstream, err := aaw.ParseUpstreamProxy(upstreamSpec)
+	upstream, err := edgeway.ParseUpstreamProxy(upstreamSpec)
 	if err != nil {
 		if explicit["ss"] {
 			return "", "", nil, false, "", nil, fmt.Errorf("ss: %w", err)
@@ -266,10 +266,10 @@ func resolveStartupSettings(
 // launched from a GUI app bundle (macOS Finder sets cwd to "/") or a Windows
 // shortcut whose working directory is non-writable (e.g. C:\Windows\System32).
 func resolveStatePath(p string) string {
-	if p != aaw.DefaultStatePath {
+	if p != edgeway.DefaultStatePath {
 		return p
 	}
-	if f, err := os.CreateTemp(".", ".antiwall-probe-*.tmp"); err == nil {
+	if f, err := os.CreateTemp(".", ".edgeway-probe-*.tmp"); err == nil {
 		name := f.Name()
 		_ = f.Close()
 		_ = os.Remove(name)
@@ -277,21 +277,21 @@ func resolveStatePath(p string) string {
 	}
 	if runtime.GOOS == "darwin" {
 		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-			return filepath.Join(cfgDir, "antiwall", aaw.DefaultStatePath)
+			return filepath.Join(cfgDir, "edgeway", edgeway.DefaultStatePath)
 		}
 	}
 	if runtime.GOOS == "windows" {
 		if exe, err := os.Executable(); err == nil {
 			exeDir := filepath.Dir(exe)
-			if f, err := os.CreateTemp(exeDir, ".antiwall-probe-*.tmp"); err == nil {
+			if f, err := os.CreateTemp(exeDir, ".edgeway-probe-*.tmp"); err == nil {
 				name := f.Name()
 				_ = f.Close()
 				_ = os.Remove(name)
-				return filepath.Join(exeDir, aaw.DefaultStatePath)
+				return filepath.Join(exeDir, edgeway.DefaultStatePath)
 			}
 		}
 		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-			return filepath.Join(cfgDir, "antiwall", aaw.DefaultStatePath)
+			return filepath.Join(cfgDir, "edgeway", edgeway.DefaultStatePath)
 		}
 	}
 	return p

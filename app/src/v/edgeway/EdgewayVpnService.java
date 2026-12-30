@@ -1,10 +1,11 @@
-package v.antiwall;
+package v.edgeway;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.net.ProxyInfo;
@@ -14,17 +15,24 @@ import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import mobile.Mobile;
 
-public class AntiwallVpnService extends VpnService {
-    public static final String ACTION_START = "v.antiwall.VPN_START";
-    public static final String ACTION_STOP = "v.antiwall.VPN_STOP";
+public class EdgewayVpnService extends VpnService {
+    public static final String ACTION_START = "v.edgeway.VPN_START";
+    public static final String ACTION_STOP = "v.edgeway.VPN_STOP";
+    public static final String ACTION_RESTART = "v.edgeway.VPN_RESTART";
     public static final String EXTRA_LISTEN = "listen";
 
-    private static final String TAG = "antiwall";
+    public static final String PREFS = "edgeway_prefs";
+    public static final String KEY_EXCLUDED_APPS = "excluded_apps";
+
+    private static final String TAG = "edgeway";
     private static final String CHANNEL = "vpn";
     private static final int NOTIF_ID = 1;
     private static final int MTU = 8500;
@@ -50,7 +58,14 @@ public class AntiwallVpnService extends VpnService {
         } else {
             startForeground(NOTIF_ID, startNotif);
         }
-        executor.execute(() -> startVpn(listenAddr));
+        if (ACTION_RESTART.equals(action)) {
+            executor.execute(() -> {
+                Mobile.stop();
+                startVpn(listenAddr);
+            });
+        } else {
+            executor.execute(() -> startVpn(listenAddr));
+        }
         return START_STICKY;
     }
 
@@ -63,7 +78,7 @@ public class AntiwallVpnService extends VpnService {
             int proxyPort = parsePort(bindAddr, 1080);
 
             Builder builder = new Builder()
-                    .setSession("antiwall")
+                    .setSession("edgeway")
                     .setMtu(MTU)
                     .addAddress("10.233.233.1", 30)
                     .addRoute("0.0.0.0", 0)
@@ -71,8 +86,8 @@ public class AntiwallVpnService extends VpnService {
                     .addRoute("::", 0)
                     .addDnsServer("10.233.233.2");
             if (Build.VERSION.SDK_INT >= 29) {
-                // Mark VPN unmetered and advertise antiwall's loopback HTTP CONNECT proxy
-                // so Cronet-based apps (YouTube, Chrome) send hostnames straight to antiwall
+                // Mark VPN unmetered and advertise edgeway's loopback HTTP CONNECT proxy
+                // so Cronet-based apps (YouTube, Chrome) send hostnames straight to edgeway
                 // over loopback TCP instead of stalling on local-VPN DNS or QUIC UDP.
                 builder.setMetered(false);
                 builder.setHttpProxy(ProxyInfo.buildDirectProxy(
@@ -84,7 +99,26 @@ public class AntiwallVpnService extends VpnService {
             try {
                 builder.addDisallowedApplication(getPackageName());
             } catch (PackageManager.NameNotFoundException e) {
-                Log.w(TAG, "addDisallowedApplication failed", e);
+                Log.w(TAG, "addDisallowedApplication(self) failed", e);
+            }
+
+            // Apply user-configured per-app split tunneling exclusions (e.g. banking & domestic apps).
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            Set<String> excluded = new HashSet<>(prefs.getStringSet(KEY_EXCLUDED_APPS, Collections.emptySet()));
+            int excludedApplied = 0;
+            for (String pkg : excluded) {
+                if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) {
+                    continue;
+                }
+                try {
+                    builder.addDisallowedApplication(pkg);
+                    excludedApplied++;
+                } catch (PackageManager.NameNotFoundException ignored) {
+                    // App was uninstalled since being saved; ignore safely.
+                }
+            }
+            if (excludedApplied > 0) {
+                Log.i(TAG, "Per-app split tunneling: excluded " + excludedApplied + " app(s)");
             }
 
             ParcelFileDescriptor pfd = builder.establish();
@@ -105,6 +139,9 @@ public class AntiwallVpnService extends VpnService {
                 String msg = (lan != null && !lan.isEmpty())
                         ? "VPN active · Wi-Fi proxy " + lan
                         : "VPN active · Web UI http://" + Mobile.localAddr() + "/";
+                if (excludedApplied > 0) {
+                    msg += " · " + excludedApplied + " excluded";
+                }
                 nm.notify(NOTIF_ID, buildNotification(msg));
             }
         } catch (Exception e) {
@@ -163,14 +200,14 @@ public class AntiwallVpnService extends VpnService {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = getSystemService(NotificationManager.class);
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL, "antiwall VPN", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL, "edgeway VPN", NotificationManager.IMPORTANCE_LOW);
             manager.createNotificationChannel(channel);
             builder = new Notification.Builder(this, CHANNEL);
         } else {
             builder = new Notification.Builder(this);
         }
         return builder
-                .setContentTitle("antiwall VPN")
+                .setContentTitle("edgeway VPN")
                 .setContentText(text)
                 .setContentIntent(pi)
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
