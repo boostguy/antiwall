@@ -5,7 +5,10 @@ import (
 	"strings"
 )
 
-// ConnectMode classifies the three routing tiers described in README.md.
+// ConnectMode identifies which of the three routing tiers handled a visit:
+//   - ModeBypass ("bypass"): China/local/LAN targets connected directly untouched.
+//   - ModeBreak ("break"): foreign targets connected directly with DNS/TLS/HTTP evasion.
+//   - ModeFallback ("fallback"): targets relayed through a configured Upstream proxy.
 type ConnectMode string
 
 const (

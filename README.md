@@ -3,6 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/boostguy/edgeway?style=flat-square&color=58a6ff)](https://github.com/boostguy/edgeway/releases)
 [![Build & Release](https://img.shields.io/github/actions/workflow/status/boostguy/edgeway/release.yml?branch=master&style=flat-square)](https://github.com/boostguy/edgeway/actions/workflows/release.yml)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/boostguy/edgeway/badge)](https://scorecard.dev/viewer/?uri=github.com/boostguy/edgeway)
 
 A local proxy and Android VPN that breaks through DPI censorship directly (Google, YouTube, X, Facebook, GitHub, and most HTTPS sites) without needing a VPS, with optional Shadowsocks fallback for hard-blocked or geo-restricted domains and direct bypass for domestic traffic.
 

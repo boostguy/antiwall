@@ -15,12 +15,11 @@ import (
 	"time"
 )
 
-// UpstreamProxy is an HTTP CONNECT or SOCKS5 proxy that the relay can dial
-// through. It exists because some focus hosts (x.com is the current example)
-// are reset on every ClientHello that carries their SNI, so no amount of
-// record framing helps on the direct path. Through a proxy the censored link
-// only carries the proxy protocol; the blocked SNI appears on the proxy's
-// uncensored egress instead.
+// UpstreamProxy is an external egress proxy (Shadowsocks, SOCKS5, or HTTP/HTTPS
+// CONNECT) used by Tier-3 fallback (ModeFallback) — either for domains in the
+// "forced-fallback" group or when direct Tier-2 evasion (ModeBreak) fails.
+// Through an upstream proxy, the censored link only carries the proxy protocol
+// while the target SNI is emitted from the upstream's uncensored egress.
 type UpstreamProxy struct {
 	// Raw is the value the user supplied (without credentials in String).
 	Raw string

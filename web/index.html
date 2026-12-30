@@ -105,6 +105,78 @@ h2 {
   font-weight: 600;
   color: var(--text);
 }
+h2 .hint,
+details.section-collapse > summary .hint {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 6px;
+}
+details.section-collapse {
+  margin-top: 22px;
+}
+details.section-collapse > summary {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+details.section-collapse > summary:hover {
+  color: var(--accent-hover);
+}
+details.section-collapse > summary .count {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+details.cell-details {
+  display: inline-block;
+  max-width: 100%;
+}
+details.cell-details > summary {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+details.cell-details > summary:hover {
+  color: var(--accent-hover);
+}
+.cell-domains {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+th[data-sort] {
+  cursor: pointer;
+  user-select: none;
+}
+th[data-sort]:hover {
+  color: var(--text);
+}
+th[data-sort]::after {
+  content: " ⇅";
+  font-size: 10px;
+  opacity: 0.45;
+}
+th[data-sort][aria-sort="descending"] {
+  color: var(--accent);
+}
+th[data-sort][aria-sort="descending"]::after {
+  content: " ▼";
+  opacity: 1;
+}
+th[data-sort][aria-sort="ascending"] {
+  color: var(--accent);
+}
+th[data-sort][aria-sort="ascending"]::after {
+  content: " ▲";
+  opacity: 1;
+}
 code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12.5px;
@@ -564,14 +636,14 @@ footer img {
   </form>
 </div>
 
-<h2>Modes</h2>
+<h2>Modes <span class="hint">routing tiers</span></h2>
 <div class="table-wrap">
 <table class="data-table">
 <thead>
 <tr><th>Mode</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th></tr>
 </thead>
 <tbody>
-{{range .Stats.Groups}}
+{{range .Stats.ModeStats}}
 <tr><td>{{.Mode}}</td><td>{{.Summary.VisitOK}}</td><td>{{.Summary.VisitFailures}}</td><td>{{.Summary.Visits}}</td><td>{{bytesFmt .Summary.ReqBytes}}</td><td>{{bytesFmt .Summary.RespBytes}}</td><td>{{avglat .Summary.AvgLatencyMs}}</td></tr>
 {{end}}
 </tbody>
@@ -579,7 +651,7 @@ footer img {
 </div>
 
 {{if .Stats.Strategies}}
-<h2>Strategies</h2>
+<h2>Strategies <span class="hint">TLS framing</span></h2>
 <div class="table-wrap">
 <table class="data-table">
 <thead>
@@ -595,7 +667,7 @@ footer img {
 {{end}}
 
 {{if .Stats.Upstreams}}
-<h2>Upstreams</h2>
+<h2>Upstreams <span class="hint">egress paths</span></h2>
 <div class="table-wrap">
 <table class="data-table">
 <thead>
@@ -610,14 +682,14 @@ footer img {
 </div>
 {{end}}
 
-<h2>Policies</h2>
+<h2>Groups <span class="hint">domain groups</span></h2>
 <div class="table-wrap">
 <table class="data-table">
 <thead>
-<tr><th>Policy</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th>Group</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
 </thead>
 <tbody>
-{{range .Stats.Policies}}
+{{range .Stats.Groups}}
 <tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
 {{else}}
 <tr><td class="empty" colspan="10">No data</td></tr>
@@ -626,44 +698,46 @@ footer img {
 </table>
 </div>
 
-<h2>Domains</h2>
+<details class="section-collapse" id="domains">
+<summary>Domains <span class="count">({{len .Stats.Domains}})</span> <span class="hint">click to expand · click headers to sort</span></summary>
 <div class="table-wrap">
-<table class="data-table">
+<table class="data-table sortable">
 <thead>
-<tr><th>Domain</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th data-sort="text">Domain</th><th data-sort="num">Succeed</th><th data-sort="num">Fail</th><th data-sort="num">Total</th><th data-sort="num">Attempt OK</th><th data-sort="num">Attempt Fail</th><th data-sort="num">Req Bytes</th><th data-sort="num">Resp Bytes</th><th data-sort="num">Avg Latency</th><th>Last Error</th></tr>
 </thead>
 <tbody>
 {{range .Stats.Domains}}
-<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+<tr><td data-v="{{.Name}}">{{.Name}}</td><td data-v="{{.VisitOK}}">{{.VisitOK}}</td><td data-v="{{.VisitFailures}}">{{.VisitFailures}}</td><td data-v="{{.Visits}}">{{.Visits}}</td><td data-v="{{.Successes}}">{{.Successes}}</td><td data-v="{{.Failures}}">{{.Failures}}</td><td data-v="{{.ReqBytes}}">{{bytesFmt .ReqBytes}}</td><td data-v="{{.RespBytes}}">{{bytesFmt .RespBytes}}</td><td data-v="{{printf "%.2f" .AvgLatencyMs}}">{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
 {{else}}
 <tr><td class="empty" colspan="10">No data</td></tr>
 {{end}}
 </tbody>
 {{if .Stats.Domains}}
 <tfoot>
-<tr><th>Domain</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th data-sort="text">Domain</th><th data-sort="num">Succeed</th><th data-sort="num">Fail</th><th data-sort="num">Total</th><th data-sort="num">Attempt OK</th><th data-sort="num">Attempt Fail</th><th data-sort="num">Req Bytes</th><th data-sort="num">Resp Bytes</th><th data-sort="num">Avg Latency</th><th>Last Error</th></tr>
 </tfoot>
 {{end}}
 </table>
 </div>
+</details>
 
 <section id="ips">
-<h2>IPs</h2>
+<h2>IPs <span class="hint">destination endpoints · click headers to sort</span></h2>
 <div class="table-wrap">
-<table class="data-table">
+<table class="data-table sortable">
 <thead>
-<tr><th>IP</th><th>Domain(s)</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th data-sort="text">IP</th><th data-sort="text">Group</th><th data-sort="num">Succeed</th><th data-sort="num">Fail</th><th data-sort="num">Total</th><th data-sort="num">Attempt OK</th><th data-sort="num">Attempt Fail</th><th data-sort="num">Req Bytes</th><th data-sort="num">Resp Bytes</th><th data-sort="num">Avg Latency</th><th>Last Error</th></tr>
 </thead>
 <tbody>
 {{range .Stats.IPs}}
-<tr><td>{{.Name}}</td><td class="wrap">{{if .Domains}}{{join .Domains ", "}}{{else}}-{{end}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+<tr><td data-v="{{.Name}}">{{.Name}}</td><td class="wrap" data-v="{{if .Groups}}{{join .Groups ", "}}{{end}}">{{if .Domains}}<details class="cell-details"><summary>{{if .Groups}}{{join .Groups ", "}}{{else}}-{{end}} <span class="muted">({{len .Domains}})</span></summary><div class="cell-domains">{{join .Domains ", "}}</div></details>{{else}}{{if .Groups}}{{join .Groups ", "}}{{else}}-{{end}}{{end}}</td><td data-v="{{.VisitOK}}">{{.VisitOK}}</td><td data-v="{{.VisitFailures}}">{{.VisitFailures}}</td><td data-v="{{.Visits}}">{{.Visits}}</td><td data-v="{{.Successes}}">{{.Successes}}</td><td data-v="{{.Failures}}">{{.Failures}}</td><td data-v="{{.ReqBytes}}">{{bytesFmt .ReqBytes}}</td><td data-v="{{.RespBytes}}">{{bytesFmt .RespBytes}}</td><td data-v="{{printf "%.2f" .AvgLatencyMs}}">{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
 {{else}}
 <tr><td class="empty" colspan="11">No data</td></tr>
 {{end}}
 </tbody>
 {{if .Stats.IPs}}
 <tfoot>
-<tr><th>IP</th><th>Domain(s)</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th data-sort="text">IP</th><th data-sort="text">Group</th><th data-sort="num">Succeed</th><th data-sort="num">Fail</th><th data-sort="num">Total</th><th data-sort="num">Attempt OK</th><th data-sort="num">Attempt Fail</th><th data-sort="num">Req Bytes</th><th data-sort="num">Resp Bytes</th><th data-sort="num">Avg Latency</th><th>Last Error</th></tr>
 </tfoot>
 {{end}}
 </table>
@@ -677,5 +751,62 @@ footer img {
   </a>
 </footer>
 </div>
+<script>
+(function () {
+  function sortTable(table, colIdx, kind, dir) {
+    var tbody = table.tBodies[0];
+    if (!tbody) return;
+    var rows = Array.prototype.slice.call(tbody.rows);
+    if (rows.length <= 1) return;
+    rows.sort(function (a, b) {
+      var ca = a.cells[colIdx], cb = b.cells[colIdx];
+      var va = ca ? (ca.getAttribute('data-v') || ca.textContent.trim()) : '';
+      var vb = cb ? (cb.getAttribute('data-v') || cb.textContent.trim()) : '';
+      var cmp;
+      if (kind === 'num') {
+        var na = parseFloat(va) || 0;
+        var nb = parseFloat(vb) || 0;
+        cmp = na - nb;
+      } else {
+        cmp = va.localeCompare(vb);
+      }
+      if (cmp !== 0) {
+        return dir === 'desc' ? -cmp : cmp;
+      }
+      var fa = a.cells[0] ? (a.cells[0].getAttribute('data-v') || a.cells[0].textContent.trim()) : '';
+      var fb = b.cells[0] ? (b.cells[0].getAttribute('data-v') || b.cells[0].textContent.trim()) : '';
+      return fa.localeCompare(fb);
+    });
+    var frag = document.createDocumentFragment();
+    rows.forEach(function (r) { frag.appendChild(r); });
+    tbody.appendChild(frag);
+    table.querySelectorAll('th[data-sort]').forEach(function (th) {
+      if (th.cellIndex === colIdx) {
+        th.setAttribute('aria-sort', dir === 'desc' ? 'descending' : 'ascending');
+      } else {
+        th.removeAttribute('aria-sort');
+      }
+    });
+  }
+
+  document.querySelectorAll('table.sortable').forEach(function (table) {
+    table.querySelectorAll('th[data-sort]').forEach(function (th) {
+      th.addEventListener('click', function () {
+        var kind = th.getAttribute('data-sort');
+        var cur = th.getAttribute('aria-sort');
+        var dir;
+        if (cur === 'descending') {
+          dir = 'asc';
+        } else if (cur === 'ascending') {
+          dir = 'desc';
+        } else {
+          dir = kind === 'num' ? 'desc' : 'asc';
+        }
+        sortTable(table, th.cellIndex, kind, dir);
+      });
+    });
+  });
+})();
+</script>
 </body>
 </html>

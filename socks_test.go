@@ -15,7 +15,7 @@ func TestLogOutcomeFormat(t *testing.T) {
 	var buf bytes.Buffer
 	s := NewSOCKSServer(SOCKSConfig{LogWriter: &buf})
 
-	s.logOutcomeMode(ModeBreak, "x.com", relayPolicyFor("x.com"), "162.159.140.229", 50*time.Millisecond, true,
+	s.logOutcomeMode(ModeBreak, "x.com", domainGroupFor("x.com"), "162.159.140.229", 50*time.Millisecond, true,
 		"tls-frag-sni via 162.159.140.229:443")
 
 	want := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} socks: x\.com x-web reached, done \(tls-frag-sni via 162\.159\.140\.229:443, 50ms\)\n$`)
@@ -152,12 +152,12 @@ func TestStatsModeGroupingBytesAndLatency(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := reloaded.Snapshot()
-	if len(snap.Groups) != 3 {
-		t.Fatalf("len(Groups) = %d, want 3", len(snap.Groups))
+	if len(snap.ModeStats) != 3 {
+		t.Fatalf("len(ModeStats) = %d, want 3", len(snap.ModeStats))
 	}
-	byMode := map[ConnectMode]ModeGroupSnapshot{}
-	for _, g := range snap.Groups {
-		byMode[g.Mode] = g
+	byMode := map[ConnectMode]ModeStats{}
+	for _, m := range snap.ModeStats {
+		byMode[m.Mode] = m
 	}
 	if byMode[ModeBreak].Summary.ReqBytes != 300 || byMode[ModeBreak].Summary.RespBytes != 1700 {
 		t.Fatalf("break bytes = (%d, %d), want (300, 1700)", byMode[ModeBreak].Summary.ReqBytes, byMode[ModeBreak].Summary.RespBytes)
@@ -166,16 +166,18 @@ func TestStatsModeGroupingBytesAndLatency(t *testing.T) {
 		t.Fatalf("break avg latency = %.1f, want 150", byMode[ModeBreak].Summary.AvgLatencyMs())
 	}
 	if byMode[ModeFallback].Summary.Visits != 1 || len(byMode[ModeFallback].Upstreams) != 1 {
-		t.Fatalf("fallback group = %+v", byMode[ModeFallback])
+		t.Fatalf("fallback mode stats = %+v", byMode[ModeFallback])
 	}
-	foundIPDomain := false
+	foundIPMeta := false
 	for _, ipr := range snap.IPs {
-		if ipr.Name == "142.251.153.2" && len(ipr.Domains) == 1 && ipr.Domains[0] == "www.google.com" {
-			foundIPDomain = true
+		if ipr.Name == "142.251.153.2" &&
+			len(ipr.Domains) == 1 && ipr.Domains[0] == "www.google.com" &&
+			len(ipr.Groups) == 1 && ipr.Groups[0] == "google-web" {
+			foundIPMeta = true
 		}
 	}
-	if !foundIPDomain {
-		t.Fatalf("reloaded IP snapshot missing domain mapping for 142.251.153.2: %+v", snap.IPs)
+	if !foundIPMeta {
+		t.Fatalf("reloaded IP snapshot missing domain/group mapping for 142.251.153.2: %+v", snap.IPs)
 	}
 }
 
@@ -187,8 +189,8 @@ func TestGoogleVideoRouting(t *testing.T) {
 	if IsGoogleEdgeDomain(gvHost) {
 		t.Fatalf("IsGoogleEdgeDomain(%q) = true, want false (must not use GFE seeds)", gvHost)
 	}
-	if pol := relayPolicyFor(gvHost); pol.Name != "youtube-video" {
-		t.Fatalf("relayPolicyFor(%q) = %q, want youtube-video", gvHost, pol.Name)
+	if grp := domainGroupFor(gvHost); grp.Name != "youtube-video" {
+		t.Fatalf("domainGroupFor(%q) = %q, want youtube-video", gvHost, grp.Name)
 	}
 
 	// Without DNS/cache, arbitrary rr*---sn-* clusters must not be hijacked to
@@ -365,7 +367,7 @@ func TestRaceTLSSingleShotFastPathAndDeadPortEarlyStop(t *testing.T) {
 
 	// Cold race with 2 strategies: primary (TLSVer0304) wins immediately before
 	// the 200ms stagger, so only 1 connection is opened and real latency is recorded.
-	conn, first, strat, err := s.raceTLS("fast.example", []string{"127.0.0.1"}, port, [][]byte{rec}, "fast.example", "foreign-frag", policyForeign.Strategies)
+	conn, first, strat, err := s.raceTLS("fast.example", []string{"127.0.0.1"}, port, [][]byte{rec}, "fast.example", "foreign-frag", groupForeign.Strategies)
 	if err != nil {
 		t.Fatalf("raceTLS cold: %v", err)
 	}
@@ -382,7 +384,7 @@ func TestRaceTLSSingleShotFastPathAndDeadPortEarlyStop(t *testing.T) {
 	}
 
 	// 2. Dead TCP port (closed listener): raceTLS must stop after Wave 1
-	// instead of retrying all 3 waves of policyForeign.
+	// instead of retrying all 3 waves of groupForeign.
 	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +392,7 @@ func TestRaceTLSSingleShotFastPathAndDeadPortEarlyStop(t *testing.T) {
 	deadPort := deadLn.Addr().(*net.TCPAddr).Port
 	_ = deadLn.Close()
 
-	_, _, _, err = s.raceTLS("dead.example", []string{"127.0.0.1"}, deadPort, [][]byte{rec}, "dead.example", "foreign-frag", policyForeign.Strategies)
+	_, _, _, err = s.raceTLS("dead.example", []string{"127.0.0.1"}, deadPort, [][]byte{rec}, "dead.example", "foreign-frag", groupForeign.Strategies)
 	if err == nil {
 		t.Fatalf("raceTLS to closed port unexpectedly succeeded")
 	}

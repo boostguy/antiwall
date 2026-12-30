@@ -285,9 +285,9 @@ func TestThreeTierBypassFallbackAndStats(t *testing.T) {
 	// Give relay goroutines a moment to flush RecordTraffic.
 	time.Sleep(30 * time.Millisecond)
 	snap := st.Snapshot()
-	byMode := map[ConnectMode]ModeGroupSnapshot{}
-	for _, g := range snap.Groups {
-		byMode[g.Mode] = g
+	byMode := map[ConnectMode]ModeStats{}
+	for _, m := range snap.ModeStats {
+		byMode[m.Mode] = m
 	}
 	if byMode[ModeBypass].Summary.VisitOK != 1 {
 		t.Fatalf("bypass VisitOK = %d, want 1", byMode[ModeBypass].Summary.VisitOK)

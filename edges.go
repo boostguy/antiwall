@@ -1,5 +1,8 @@
 package edgeway
 
+// Edge IP discovery and verification across domain groups (UpdateEdgeIPs) as
+// well as Meta/Facebook AS32934 PoP scanning (FindFacebookEdges).
+
 import (
 	"bufio"
 	"context"

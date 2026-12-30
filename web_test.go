@@ -135,10 +135,10 @@ func TestWebIndexRendersStatsAndCurlTest(t *testing.T) {
 		`action="/test"`,
 		"Test via SOCKS5",
 		"curl -x socks5h://127.0.0.1:1080",
-		"<h2>Modes</h2>",
-		"<h2>Domains</h2>",
-		"<h2>Policies</h2>",
-		"<h2>IPs</h2>",
+		"<h2>Modes ",
+		"<h2>Groups ",
+		`<details class="section-collapse" id="domains">`,
+		"<h2>IPs ",
 		"www.baidu.com",
 		"www.google.com",
 	} {
@@ -181,13 +181,16 @@ func TestWebStatsPlainHTML(t *testing.T) {
 	for _, want := range []string{
 		`<a href="#ips">IPs</a>`,
 		`<section id="ips">`,
-		"<h2>Strategies</h2>",
-		"<h2>Upstreams</h2>",
-		"<h2>Domains</h2>",
-		"<h2>Policies</h2>",
-		"<h2>IPs</h2>",
-		"<tfoot>\n<tr><th>Domain</th>",
-		"<tfoot>\n<tr><th>IP</th><th>Domain(s)</th>",
+		"<h2>Strategies ",
+		"<h2>Upstreams ",
+		"<h2>Groups ",
+		`<details class="section-collapse" id="domains">`,
+		"<h2>IPs ",
+		`<th data-sort="num">Fail</th>`,
+		`<th data-sort="num">Resp Bytes</th>`,
+		`<details class="cell-details"><summary>x-web <span class="muted">(1)</span></summary>`,
+		"<tfoot>\n<tr><th data-sort=\"text\">Domain</th>",
+		"<tfoot>\n<tr><th data-sort=\"text\">IP</th><th data-sort=\"text\">Group</th>",
 		"x.com",
 		"x-web",
 		"172.64.150.129",
@@ -200,6 +203,11 @@ func TestWebStatsPlainHTML(t *testing.T) {
 		}
 	}
 
+	// Domains table must be collapsed by default (no "open" attribute on #domains).
+	if strings.Contains(body, `<details class="section-collapse" id="domains" open`) {
+		t.Errorf("Domains section should be collapsed by default")
+	}
+
 	// Verify header nav order: #ips anchor appears to the left of Refresh.
 	ipsLinkIdx := strings.Index(body, `<a href="#ips">IPs</a>`)
 	refreshIdx := strings.Index(body, `<a href="/">Refresh</a>`)
@@ -207,13 +215,13 @@ func TestWebStatsPlainHTML(t *testing.T) {
 		t.Errorf("expected #ips anchor before Refresh link (ips=%d, refresh=%d)", ipsLinkIdx, refreshIdx)
 	}
 
-	// Verify section order: Strategies, Upstreams, and Policies appear above Domains.
-	stratIdx := strings.Index(body, "<h2>Strategies</h2>")
-	upIdx := strings.Index(body, "<h2>Upstreams</h2>")
-	polIdx := strings.Index(body, "<h2>Policies</h2>")
-	domIdx := strings.Index(body, "<h2>Domains</h2>")
-	if stratIdx < 0 || upIdx < 0 || polIdx < 0 || domIdx < 0 || stratIdx >= domIdx || upIdx >= domIdx || polIdx >= domIdx {
-		t.Errorf("expected Strategies (%d), Upstreams (%d), and Policies (%d) above Domains (%d)", stratIdx, upIdx, polIdx, domIdx)
+	// Verify section order: Strategies, Upstreams, and Groups appear above Domains.
+	stratIdx := strings.Index(body, "<h2>Strategies ")
+	upIdx := strings.Index(body, "<h2>Upstreams ")
+	grpIdx := strings.Index(body, "<h2>Groups ")
+	domIdx := strings.Index(body, `<details class="section-collapse" id="domains">`)
+	if stratIdx < 0 || upIdx < 0 || grpIdx < 0 || domIdx < 0 || stratIdx >= domIdx || upIdx >= domIdx || grpIdx >= domIdx {
+		t.Errorf("expected Strategies (%d), Upstreams (%d), and Groups (%d) above Domains (%d)", stratIdx, upIdx, grpIdx, domIdx)
 	}
 }
 

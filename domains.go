@@ -7,11 +7,12 @@ import (
 	"strings"
 )
 
-// PolicyMode selects how edgeway handles forced-fallback domains:
-//   - PolicyWork ("work" / "1"): 3-tier bypass/break/fallback plus a list of
-//     domains forced directly to the upstream Shadowsocks/SOCKS5 fallback.
-//   - PolicyNone ("none" / "2"): 3-tier bypass/break/fallback with no forced
-//     fallback domains.
+// PolicyMode is the CLI/settings switch (-policy) that enables or disables the
+// "forced-fallback" domain group:
+//   - PolicyWork ("work" / "1"): active — domains in the forced-fallback group
+//     skip direct break and route directly through the upstream proxy.
+//   - PolicyNone ("none" / "2"): disabled — all non-bypass domains try direct
+//     break first and only fall back to upstream on failure.
 type PolicyMode string
 
 const (

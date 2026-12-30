@@ -49,30 +49,30 @@ func buildTestClientHelloRecord(sniHost string) []byte {
 	return rec
 }
 
-// TestAuditNoPolicyIncludesTLSNone ensures no relay policy ever permits plain
+// TestAuditNoGroupIncludesTLSNone ensures no domain group ever permits plain
 // un-evaded TLS (TLSNone) or non-transparent strategies that corrupt the client
 // handshake transcript.
-func TestAuditNoPolicyIncludesTLSNone(t *testing.T) {
-	policies := []relayPolicy{
-		policyX,
-		policyGoogle,
-		policyGoogleVideo,
-		policyYouTube,
-		policyForeign,
-		relayPolicyFor("x.com"),
-		relayPolicyFor("www.google.com"),
-		relayPolicyFor("www.youtube.com"),
-		relayPolicyFor("rr5---sn-oji3bc-5j.googlevideo.com"),
-		relayPolicyFor("unknown-foreign.example"),
+func TestAuditNoGroupIncludesTLSNone(t *testing.T) {
+	groups := []DomainGroup{
+		groupX,
+		groupGoogle,
+		groupGoogleVideo,
+		groupYouTube,
+		groupForeign,
+		domainGroupFor("x.com"),
+		domainGroupFor("www.google.com"),
+		domainGroupFor("www.youtube.com"),
+		domainGroupFor("rr5---sn-oji3bc-5j.googlevideo.com"),
+		domainGroupFor("unknown-foreign.example"),
 	}
-	for _, pol := range policies {
-		if len(pol.Strategies) == 0 {
-			t.Fatalf("policy %q has no strategies", pol.Name)
+	for _, grp := range groups {
+		if len(grp.Strategies) == 0 {
+			t.Fatalf("group %q has no strategies", grp.Name)
 		}
-		for _, st := range pol.Strategies {
+		for _, st := range grp.Strategies {
 			switch st {
 			case "", TLSStrategy("none"), TLSStrategy("sni-hide"), TLSStrategy("sni-dot"):
-				t.Errorf("policy %q contains forbidden relay strategy %q", pol.Name, st)
+				t.Errorf("group %q contains forbidden relay strategy %q", grp.Name, st)
 			}
 		}
 	}
@@ -114,10 +114,10 @@ func TestAuditRaceTLSNeverEmitsPlainClientHello(t *testing.T) {
 		t.Fatalf("raceTLS with none dialed %d times, want 0", dialed.Load())
 	}
 
-	// 2. Every strategy in every policy must evade GFW plain-SNI matching on the wire.
+	// 2. Every strategy in every domain group must evade GFW plain-SNI matching on the wire.
 	seen := make(map[TLSStrategy]bool)
-	for _, pol := range []relayPolicy{policyX, policyGoogle, policyGoogleVideo, policyYouTube, policyForeign} {
-		for _, st := range pol.Strategies {
+	for _, grp := range []DomainGroup{groupX, groupGoogle, groupGoogleVideo, groupYouTube, groupForeign} {
+		for _, st := range grp.Strategies {
 			if seen[st] {
 				continue
 			}
@@ -442,8 +442,8 @@ func TestGoogleVideoAndIPv6EdgeRouting(t *testing.T) {
 		if IsGoogleEdgeDomain(h) {
 			t.Errorf("IsGoogleEdgeDomain(%q) = true, want false (must not route GGC to GFE)", h)
 		}
-		if pol := relayPolicyFor(h); pol.Name != "youtube-video" {
-			t.Errorf("relayPolicyFor(%q) = %q, want youtube-video", h, pol.Name)
+		if grp := domainGroupFor(h); grp.Name != "youtube-video" {
+			t.Errorf("domainGroupFor(%q) = %q, want youtube-video", h, grp.Name)
 		}
 	}
 	if !IsGoogleEdgeDomain("www.youtube.com") || IsGoogleVideoDomain("www.youtube.com") {

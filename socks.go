@@ -36,10 +36,11 @@ const (
 	socksRepCmdNotSupport = 0x07
 )
 
-// relayPolicy names a bundle of transparent TLS record-framing strategies for
-// a class of hosts. Only TLS record framing/outer version changes, never the
-// ClientHello handshake bytes, so client certificate verification stays valid.
-type relayPolicy struct {
+// DomainGroup names a group of domains that share transparent TLS
+// record-framing strategies and telemetry bucketing. Only TLS record
+// framing/outer version changes, never the ClientHello handshake bytes, so
+// client certificate verification stays valid.
+type DomainGroup struct {
 	Name       string
 	Strategies []TLSStrategy
 }
@@ -47,33 +48,33 @@ type relayPolicy struct {
 var (
 	// X / Twitter + twimg assets (Cloudflare): 0x0304 outer record version
 	// bypasses active SNI reset while preserving the ClientHello transcript hash.
-	policyX = relayPolicy{"x-web", []TLSStrategy{
+	groupX = DomainGroup{"x-web", []TLSStrategy{
 		TLSVer0304, TLSVer0304Sub, TLSVer0304SNI, TLSVer0304Scatter,
 		TLSSNIFrag, TLSSNIPreExt,
 	}}
 	// Google web: record fragmentation and 0x0304 record-version framing.
-	policyGoogle = relayPolicy{"google-web", []TLSStrategy{
+	groupGoogle = DomainGroup{"google-web", []TLSStrategy{
 		TLSSNIFrag, TLSSNIPreExt, TLSVer0304, TLSVer0304Sub,
 		TLSSNIFrag3, TLSSNIMicro,
 	}}
 	// YouTube video streaming (*.googlevideo.com / *.c.youtube.com on GVS/GGC):
 	// subheader/scatter 0x0304 framing bypasses GFW SNI reset on both IPv6
 	// (2404:6800::/32) and IPv4 GGC nodes without tripping single-record RSTs.
-	policyGoogleVideo = relayPolicy{"youtube-video", []TLSStrategy{
+	groupGoogleVideo = DomainGroup{"youtube-video", []TLSStrategy{
 		TLSVer0304Sub, TLSVer0304Scatter, TLSVer0304SNI, TLSVer0304,
 		TLSSNIMicro, TLSSNIFrag3, TLSSNIFrag, TLSSNIPreExt,
 	}}
 	// YouTube web + static assets.
-	policyYouTube = relayPolicy{"youtube-web", []TLSStrategy{
+	groupYouTube = DomainGroup{"youtube-web", []TLSStrategy{
 		TLSVer0304Sub, TLSVer0304Scatter, TLSVer0304, TLSVer0304SNI,
 		TLSSNIMicro, TLSSNIFrag3, TLSSNIPreExt, TLSSNIFrag,
 	}}
 	// General foreign / default TLS hosts: try zero-overhead 0x0304 first, then
 	// SNI record fragmentation for servers that reject 0x0304 outer version.
-	policyForeign = relayPolicy{"foreign-frag", []TLSStrategy{
+	groupForeign = DomainGroup{"foreign-frag", []TLSStrategy{
 		TLSVer0304, TLSSNIFrag, TLSSNIPreExt, TLSVer0304Sub, TLSSNIFrag3, TLSSNIMicro,
 	}}
-	policyForcedFallback = relayPolicy{Name: "forced-fallback"}
+	groupForcedFallback = DomainGroup{Name: "forced-fallback"}
 )
 
 // isTLSPort reports whether port is a known client-speaks-first TLS port that
@@ -87,19 +88,19 @@ func isTLSPort(port int) bool {
 	}
 }
 
-func relayPolicyFor(host string) relayPolicy {
+func domainGroupFor(host string) DomainGroup {
 	d := normalizeDomain(host)
 	switch {
 	case IsXDomain(d):
-		return policyX
+		return groupX
 	case IsGoogleVideoDomain(d):
-		return policyGoogleVideo
+		return groupGoogleVideo
 	case isYouTubeDomain(d):
-		return policyYouTube
+		return groupYouTube
 	case isGoogleDomain(d) || IsGoogleEdgeDomain(d):
-		return policyGoogle
+		return groupGoogle
 	default:
-		return policyForeign
+		return groupForeign
 	}
 }
 
@@ -920,9 +921,9 @@ func (s *SOCKSServer) handleSOCKS(c net.Conn, br *bufio.Reader) {
 		return
 	}
 
-	up, mode, polName, ip, lat, err := s.dialThreeTier(req.Host, req.Port, focus, bypass)
+	up, mode, groupName, ip, lat, err := s.dialThreeTier(req.Host, req.Port, focus, bypass)
 	if err != nil {
-		s.recordVisitMode(mode, req.Host, polName, s.upstreamForMode(mode), "", false, 0, err.Error())
+		s.recordVisitMode(mode, req.Host, groupName, s.upstreamForMode(mode), "", false, 0, err.Error())
 		s.log.Printf("connect %s:%d: %v", req.Host, req.Port, err)
 		_ = writeSocksReply(c, replyCodeFor(err), nil)
 		return
@@ -932,12 +933,12 @@ func (s *SOCKSServer) handleSOCKS(c net.Conn, br *bufio.Reader) {
 		return
 	}
 	upName := s.upstreamForMode(mode)
-	s.recordVisitMode(mode, req.Host, polName, upName, ip, true, lat, "")
+	s.recordVisitMode(mode, req.Host, groupName, upName, ip, true, lat, "")
 	if !s.cfg.Quiet {
 		s.log.Printf("relay %s:%d (%s/%s via %s)", req.Host, req.Port, mode, upName, formatViaCost(ip, lat))
 	}
 	upBytes, downBytes := relayBidirectional(c, br, up)
-	RecordTraffic(mode, req.Host, polName, upName, ip, upBytes, downBytes)
+	RecordTraffic(mode, req.Host, groupName, upName, ip, upBytes, downBytes)
 }
 
 // relayTLS handles TLS tunnels using 3-tier routing:
@@ -1016,22 +1017,22 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	bypass := isDirectBypassTarget(target, s.focus)
 
 	if !isTLS {
-		up, mode, polName, ip, lat, derr := s.dialThreeTier(target, port, focus, bypass)
+		up, mode, groupName, ip, lat, derr := s.dialThreeTier(target, port, focus, bypass)
 		if derr != nil {
-			s.recordVisitMode(mode, target, polName, s.upstreamForMode(mode), "", false, 0, derr.Error())
+			s.recordVisitMode(mode, target, groupName, s.upstreamForMode(mode), "", false, 0, derr.Error())
 			s.log.Printf("connect %s:%d: %v", target, port, derr)
 			return
 		}
 		defer up.Close()
 		upName := s.upstreamForMode(mode)
-		s.recordVisitMode(mode, target, polName, upName, ip, true, lat, "")
+		s.recordVisitMode(mode, target, groupName, upName, ip, true, lat, "")
 		for _, r := range records {
 			if err := writeAll(up, r); err != nil {
 				return
 			}
 		}
 		upBytes, downBytes := relayBidirectional(client, br, up)
-		RecordTraffic(mode, target, polName, upName, ip, flightBytes+upBytes, downBytes)
+		RecordTraffic(mode, target, groupName, upName, ip, flightBytes+upBytes, downBytes)
 		return
 	}
 
@@ -1059,14 +1060,14 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 
 	// Forced-fallback domains (PolicyWork + upstream configured) go straight to Tier 3.
 	if curUp := s.currentUpstream(); curUp != nil && s.isForcedFallback(target) {
-		s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, policyForcedFallback)
+		s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, groupForcedFallback)
 		return
 	}
 
-	// Tier 2: break (direct CircumVolve TLS fragmentation policies).
-	pol := policyForeign
+	// Tier 2: break (direct CircumVolve TLS fragmentation strategies by domain group).
+	grp := groupForeign
 	if focus {
-		pol = relayPolicyFor(target)
+		grp = domainGroupFor(target)
 	}
 	reqStart := time.Now()
 	ips := s.resolveBreakCandidates(target, port, focus)
@@ -1075,14 +1076,14 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	var strat TLSStrategy
 	var derr error
 	if len(ips) > 0 {
-		strats := s.strategiesFor(target, pol)
+		strats := s.strategiesFor(target, grp)
 		if len(strats) == 1 {
 			// Warm fast-path: dial the fastest cached IP first and hedge backup
 			// IPs after 250ms if it stalls or drops a SYN, avoiding 2.5s stalls.
 			var allDialFailed bool
-			up, first, strat, allDialFailed, derr = s.raceTLSInternal(target, ips, port, records, sni, pol.Name, strats)
+			up, first, strat, allDialFailed, derr = s.raceTLSInternal(target, ips, port, records, sni, grp.Name, strats)
 			if derr != nil {
-				retryStrats := pol.Strategies
+				retryStrats := grp.Strategies
 				if s.cfg.TLSStrategy != "" {
 					retryStrats = strats
 				}
@@ -1103,15 +1104,15 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 					}
 				}
 				if len(retryIPs) > 0 {
-					up, first, strat, _, derr = s.raceTLSInternal(target, retryIPs, port, records, sni, pol.Name, retryStrats)
+					up, first, strat, _, derr = s.raceTLSInternal(target, retryIPs, port, records, sni, grp.Name, retryStrats)
 				}
 			}
 		} else {
-			up, first, strat, _, derr = s.raceTLSInternal(target, ips, port, records, sni, pol.Name, strats)
+			up, first, strat, _, derr = s.raceTLSInternal(target, ips, port, records, sni, grp.Name, strats)
 		}
 		if derr != nil && focus {
 			time.Sleep(30 * time.Millisecond)
-			up, first, strat, _, derr = s.raceTLSInternal(target, ips, port, records, sni, pol.Name, pol.Strategies)
+			up, first, strat, _, derr = s.raceTLSInternal(target, ips, port, records, sni, grp.Name, grp.Strategies)
 		}
 	} else {
 		derr = errors.New("no reachable IP candidates")
@@ -1126,18 +1127,18 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 		if hasECH {
 			detail = fmt.Sprintf("%s (ech) via %s", strat, up.RemoteAddr())
 		}
-		s.logOutcomeMode(ModeBreak, target, pol, ip, totalLat, true, detail)
+		s.logOutcomeMode(ModeBreak, target, grp, ip, totalLat, true, detail)
 		if _, err := client.Write(first); err != nil {
 			return
 		}
 		upBytes, downBytes := relayBidirectional(client, br, up)
-		RecordTraffic(ModeBreak, target, pol.Name, "direct", ip, flightBytes+upBytes, int64(len(first))+downBytes)
+		RecordTraffic(ModeBreak, target, grp.Name, "direct", ip, flightBytes+upBytes, int64(len(first))+downBytes)
 		return
 	}
 
 	// Tier 3: fallback to upstream proxy (Shadowsocks / SOCKS5 / HTTP CONNECT).
 	if curUp := s.currentUpstream(); curUp != nil {
-		s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, pol)
+		s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, grp)
 		return
 	}
 
@@ -1145,23 +1146,23 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	if len(ips) > 0 {
 		detail = fmt.Sprintf("%v; tried %s", derr, strings.Join(ips, ","))
 	}
-	s.logOutcomeMode(ModeBreak, target, pol, "", totalLat, false, detail)
+	s.logOutcomeMode(ModeBreak, target, grp, "", totalLat, false, detail)
 }
 
-func (s *SOCKSServer) relayTLSViaUpstream(curUp *UpstreamProxy, client net.Conn, br *bufio.Reader, records [][]byte, flightBytes int64, target string, port int, pol relayPolicy) {
+func (s *SOCKSServer) relayTLSViaUpstream(curUp *UpstreamProxy, client net.Conn, br *bufio.Reader, records [][]byte, flightBytes int64, target string, port int, grp DomainGroup) {
 	start := time.Now()
 	addr := net.JoinHostPort(target, strconv.Itoa(port))
 	upName := "upstream " + curUp.String()
 	up, err := s.dialUpstream(curUp, addr)
 	if err != nil {
-		s.logOutcomeMode(ModeFallback, target, pol, "", time.Since(start), false, fmt.Sprintf("%s: %v", upName, err))
+		s.logOutcomeMode(ModeFallback, target, grp, "", time.Since(start), false, fmt.Sprintf("%s: %v", upName, err))
 		return
 	}
 	defer up.Close()
 
 	for _, r := range records {
 		if err := writeAll(up, r); err != nil {
-			s.logOutcomeMode(ModeFallback, target, pol, "", time.Since(start), false, fmt.Sprintf("%s: %v", upName, err))
+			s.logOutcomeMode(ModeFallback, target, grp, "", time.Since(start), false, fmt.Sprintf("%s: %v", upName, err))
 			return
 		}
 	}
@@ -1175,16 +1176,16 @@ func (s *SOCKSServer) relayTLSViaUpstream(curUp *UpstreamProxy, client net.Conn,
 		if rerr != nil {
 			detail += ": " + rerr.Error()
 		}
-		s.logOutcomeMode(ModeFallback, target, pol, "", time.Since(start), false, detail)
+		s.logOutcomeMode(ModeFallback, target, grp, "", time.Since(start), false, detail)
 		return
 	}
 	lat := time.Since(start)
-	s.logOutcomeMode(ModeFallback, target, pol, addr, lat, true, fmt.Sprintf("%s via %s", upName, addr))
+	s.logOutcomeMode(ModeFallback, target, grp, addr, lat, true, fmt.Sprintf("%s via %s", upName, addr))
 	if _, err := client.Write(buf[:n]); err != nil {
 		return
 	}
 	upBytes, downBytes := relayBidirectional(client, br, up)
-	RecordTraffic(ModeFallback, target, pol.Name, upName, addr, flightBytes+upBytes, int64(n)+downBytes)
+	RecordTraffic(ModeFallback, target, grp.Name, upName, addr, flightBytes+upBytes, int64(n)+downBytes)
 }
 
 func formatLogDuration(d time.Duration) string {
@@ -1205,13 +1206,13 @@ func formatViaCost(via string, d time.Duration) string {
 	return via + ", " + cost
 }
 
-func (s *SOCKSServer) logOutcomeMode(mode ConnectMode, host string, pol relayPolicy, ip string, latency time.Duration, reached bool, detail string) {
+func (s *SOCKSServer) logOutcomeMode(mode ConnectMode, host string, grp DomainGroup, ip string, latency time.Duration, reached bool, detail string) {
 	upName := s.upstreamForMode(mode)
 	statsLat := latency
 	if !reached {
 		statsLat = 0
 	}
-	s.recordVisitMode(mode, host, pol.Name, upName, ip, reached, statsLat, detail)
+	s.recordVisitMode(mode, host, grp.Name, upName, ip, reached, statsLat, detail)
 	state := "not reached"
 	if reached {
 		state = "reached"
@@ -1219,18 +1220,18 @@ func (s *SOCKSServer) logOutcomeMode(mode ConnectMode, host string, pol relayPol
 	cost := formatLogDuration(latency)
 	switch {
 	case detail != "" && cost != "":
-		s.log.Printf("%s %s %s, done (%s, %s)", host, pol.Name, state, detail, cost)
+		s.log.Printf("%s %s %s, done (%s, %s)", host, grp.Name, state, detail, cost)
 	case detail != "":
-		s.log.Printf("%s %s %s, done (%s)", host, pol.Name, state, detail)
+		s.log.Printf("%s %s %s, done (%s)", host, grp.Name, state, detail)
 	case cost != "":
-		s.log.Printf("%s %s %s, done (%s)", host, pol.Name, state, cost)
+		s.log.Printf("%s %s %s, done (%s)", host, grp.Name, state, cost)
 	default:
-		s.log.Printf("%s %s %s, done", host, pol.Name, state)
+		s.log.Printf("%s %s %s, done", host, grp.Name, state)
 	}
 }
 
-func (s *SOCKSServer) recordVisitMode(mode ConnectMode, host, polName, upstream, ip string, ok bool, latency time.Duration, errMsg string) {
-	RecordVisitMode(mode, host, polName, upstream, ip, ok, latency, errMsg)
+func (s *SOCKSServer) recordVisitMode(mode ConnectMode, host, groupName, upstream, ip string, ok bool, latency time.Duration, errMsg string) {
+	RecordVisitMode(mode, host, groupName, upstream, ip, ok, latency, errMsg)
 }
 
 func (s *SOCKSServer) upstreamForMode(mode ConnectMode) string {
@@ -1355,19 +1356,19 @@ func (s *SOCKSServer) dialThreeTier(host string, port int, focus, bypass bool) (
 		addr := net.JoinHostPort(host, strconv.Itoa(port))
 		fb, fbErr := s.dialUpstream(curUp, addr)
 		if fbErr != nil {
-			return nil, ModeFallback, policyForcedFallback.Name, "", 0, fbErr
+			return nil, ModeFallback, groupForcedFallback.Name, "", 0, fbErr
 		}
-		return fb, ModeFallback, policyForcedFallback.Name, addr, time.Since(fbStart), nil
+		return fb, ModeFallback, groupForcedFallback.Name, addr, time.Since(fbStart), nil
 	}
 
 	start := time.Now()
 	up, err := s.dialBreakDirect(host, port, focus)
 	if err == nil {
-		polName := "direct-tcp"
+		groupName := "direct-tcp"
 		if focus {
-			polName = relayPolicyFor(host).Name
+			groupName = domainGroupFor(host).Name
 		}
-		return up, ModeBreak, polName, remoteIP(up), time.Since(start), nil
+		return up, ModeBreak, groupName, remoteIP(up), time.Since(start), nil
 	}
 
 	if curUp := s.currentUpstream(); curUp != nil {
@@ -1549,14 +1550,14 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 	return ips
 }
 
-func (s *SOCKSServer) raceTLS(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, error) {
-	conn, first, strat, _, err := s.raceTLSInternal(host, ips, port, records, sni, policy, strats)
+func (s *SOCKSServer) raceTLS(host string, ips []string, port int, records [][]byte, sni string, group string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, error) {
+	conn, first, strat, _, err := s.raceTLSInternal(host, ips, port, records, sni, group, strats)
 	return conn, first, strat, err
 }
 
-func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, error) {
+func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, records [][]byte, sni string, group string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, error) {
 	if len(strats) == 0 {
-		strats = relayPolicyFor(host).Strategies
+		strats = domainGroupFor(host).Strategies
 	}
 	if len(ips) == 0 {
 		return nil, nil, "", false, errors.New("no IP candidates")
@@ -1584,7 +1585,7 @@ func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, recor
 		if end > len(strats) {
 			end = len(strats)
 		}
-		conn, first, strat, dialFailed, deadIPs, err := s.raceTLSWave(host, activeIPs, port, records, sni, policy, strats[i:end])
+		conn, first, strat, dialFailed, deadIPs, err := s.raceTLSWave(host, activeIPs, port, records, sni, group, strats[i:end])
 		if err == nil && conn != nil {
 			return conn, first, strat, false, nil
 		}
@@ -1619,7 +1620,7 @@ func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, recor
 	return nil, nil, "", allDialFailed, lastErr
 }
 
-func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [][]byte, sni string, policy string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, map[string]bool, error) {
+func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [][]byte, sni string, group string, strats []TLSStrategy) (net.Conn, []byte, TLSStrategy, bool, map[string]bool, error) {
 	var validStrats []TLSStrategy
 	for _, st := range strats {
 		if st != "" && st != "none" {
@@ -1675,7 +1676,7 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 				if res.err != nil {
 					msg = res.err.Error()
 				}
-				RecordAttempt(host, policy, string(cd.strat), cd.ip, res.conn != nil, res.lat, msg)
+				RecordAttempt(host, group, string(cd.strat), cd.ip, res.conn != nil, res.lat, msg)
 				results <- res
 			}()
 
@@ -1899,7 +1900,7 @@ done:
 	return winner.conn, winner.first, winner.cand.strat, false, nil, nil
 }
 
-func (s *SOCKSServer) strategiesFor(host string, pol relayPolicy) []TLSStrategy {
+func (s *SOCKSServer) strategiesFor(host string, grp DomainGroup) []TLSStrategy {
 	if s.cfg.TLSStrategy != "" {
 		return []TLSStrategy{s.cfg.TLSStrategy}
 	}
@@ -1910,7 +1911,7 @@ func (s *SOCKSServer) strategiesFor(host string, pol relayPolicy) []TLSStrategy 
 	if ok && time.Since(e.at) <= s.cfg.CacheTTL {
 		return []TLSStrategy{e.strat}
 	}
-	return pol.Strategies
+	return grp.Strategies
 }
 
 func (s *SOCKSServer) setStrategy(host string, strat TLSStrategy) {

@@ -188,3 +188,94 @@ func TestSettingsPersistenceViaStateAndWebUI(t *testing.T) {
 		t.Fatalf("after empty SS, reloaded settings = %+v, want empty ss & forced domain retained", got4)
 	}
 }
+
+func TestStatsV3ToV4Migration(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	legacyV3 := `{
+  "version": 1,
+  "stats": {
+    "version": 3,
+    "modes": {
+      "break": { "visits": 5, "visit_ok": 4, "resp_bytes": 12345 }
+    },
+    "domains": {
+      "www.google.com": { "visits": 3, "visit_ok": 3 },
+      "x.com": { "visits": 2, "visit_ok": 1 }
+    },
+    "policies": {
+      "google-web": { "visits": 3, "visit_ok": 3 },
+      "x-web": { "visits": 2, "visit_ok": 1 }
+    },
+    "strategies": {
+      "tls-ver-0304": { "attempts": 4, "successes": 4 }
+    },
+    "upstreams": {
+      "direct": { "visits": 5, "visit_ok": 4 }
+    },
+    "ips": {
+      "142.251.153.2": { "visits": 3, "visit_ok": 3, "resp_bytes": 9000 },
+      "172.64.150.129": { "visits": 2, "visit_ok": 1, "resp_bytes": 3345 }
+    },
+    "ip_domains": {
+      "142.251.153.2": ["www.google.com", "fonts.googleapis.com"],
+      "172.64.150.129": ["x.com"]
+    },
+    "groups": {
+      "break": {
+        "domains": { "www.google.com": { "visits": 3, "visit_ok": 3 } },
+        "policies": { "google-web": { "visits": 3, "visit_ok": 3 } },
+        "upstreams": { "direct": { "visits": 3, "visit_ok": 3 } },
+        "ips": { "142.251.153.2": { "visits": 3, "visit_ok": 3 } }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(statePath, []byte(legacyV3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := OpenState(statePath)
+	if err != nil {
+		t.Fatalf("OpenState v3 migration failed: %v", err)
+	}
+	snap := st.Stats().Snapshot()
+
+	// Legacy "policies" must migrate to v4 Groups.
+	if len(snap.Groups) != 2 {
+		t.Fatalf("migrated Groups = %+v, want 2 entries", snap.Groups)
+	}
+	// Legacy mode-keyed "groups" must migrate to v4 ModeStats.
+	var breakMode ModeStats
+	for _, ms := range snap.ModeStats {
+		if ms.Mode == ModeBreak {
+			breakMode = ms
+		}
+	}
+	if breakMode.Summary.Visits != 5 || len(breakMode.Groups) != 1 || breakMode.Groups[0].Name != "google-web" {
+		t.Fatalf("migrated ModeStats[break] = %+v", breakMode)
+	}
+	// Legacy IPDomains must backfill IPGroups.
+	ipGroups := map[string][]string{}
+	for _, ipr := range snap.IPs {
+		ipGroups[ipr.Name] = ipr.Groups
+	}
+	if got := strings.Join(ipGroups["142.251.153.2"], ","); got != "google-web" {
+		t.Fatalf("backfilled IPGroups[142.251.153.2] = %q, want google-web", got)
+	}
+	if got := strings.Join(ipGroups["172.64.150.129"], ","); got != "x-web" {
+		t.Fatalf("backfilled IPGroups[172.64.150.129] = %q, want x-web", got)
+	}
+
+	// Saving and reloading must persist v4 cleanly.
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := OpenState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2 := reloaded.Stats().Snapshot()
+	if len(snap2.Groups) != 2 || len(snap2.IPs) != 2 {
+		t.Fatalf("reloaded v4 snapshot = %+v", snap2)
+	}
+}

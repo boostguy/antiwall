@@ -165,9 +165,9 @@ func (s *SOCKSServer) httpConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 		return
 	}
 
-	up, mode, polName, ip, lat, err := s.dialThreeTier(host, port, focus, bypass)
+	up, mode, groupName, ip, lat, err := s.dialThreeTier(host, port, focus, bypass)
 	if err != nil {
-		s.recordVisitMode(mode, host, polName, s.upstreamForMode(mode), "", false, 0, err.Error())
+		s.recordVisitMode(mode, host, groupName, s.upstreamForMode(mode), "", false, 0, err.Error())
 		writeHTTPProxyError(c, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -176,12 +176,12 @@ func (s *SOCKSServer) httpConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 		return
 	}
 	upName := s.upstreamForMode(mode)
-	s.recordVisitMode(mode, host, polName, upName, ip, true, lat, "")
+	s.recordVisitMode(mode, host, groupName, upName, ip, true, lat, "")
 	if !s.cfg.Quiet {
 		s.log.Printf("http CONNECT %s:%d (%s/%s via %s)", host, port, mode, upName, formatViaCost(ip, lat))
 	}
 	upBytes, downBytes := relayBidirectional(c, br, up)
-	RecordTraffic(mode, host, polName, upName, ip, upBytes, downBytes)
+	RecordTraffic(mode, host, groupName, upName, ip, upBytes, downBytes)
 }
 
 func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
@@ -226,17 +226,17 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 	}
 
 	var (
-		mode    ConnectMode
-		polName string
-		ip      string
-		lat     time.Duration
-		resp    *http.Response
-		up      net.Conn
+		mode      ConnectMode
+		groupName string
+		ip        string
+		lat       time.Duration
+		resp      *http.Response
+		up        net.Conn
 	)
 
 	if bypass {
 		mode = ModeBypass
-		polName = "bypass-direct"
+		groupName = "bypass-direct"
 		start := time.Now()
 		up, err = s.dialBypassDirect(host, port)
 		if err == nil {
@@ -250,7 +250,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 		}
 	} else if curUp := s.currentUpstream(); curUp != nil && s.isForcedFallback(host) {
 		mode = ModeFallback
-		polName = policyForcedFallback.Name
+		groupName = groupForcedFallback.Name
 		addr := net.JoinHostPort(host, strconv.Itoa(port))
 		ip = addr
 		start := time.Now()
@@ -265,7 +265,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 		}
 	} else {
 		mode = ModeBreak
-		polName = "http-host-split"
+		groupName = "http-host-split"
 		start := time.Now()
 		up, err = s.dialBreakDirect(host, port, focus)
 		if err == nil {
@@ -280,7 +280,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 		if err != nil {
 			if curUp := s.currentUpstream(); curUp != nil {
 				mode = ModeFallback
-				polName = "upstream-fallback"
+				groupName = "upstream-fallback"
 				addr := net.JoinHostPort(host, strconv.Itoa(port))
 				ip = addr
 				fbStart := time.Now()
@@ -303,7 +303,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 		if err != nil {
 			errStr = err.Error()
 		}
-		s.recordVisitMode(mode, host, polName, upName, ip, false, 0, errStr)
+		s.recordVisitMode(mode, host, groupName, upName, ip, false, 0, errStr)
 		writeHTTPProxyError(c, http.StatusBadGateway, errStr)
 		return
 	}
@@ -316,8 +316,8 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 
 	cw := &countingWriter{w: c}
 	werr := resp.Write(cw)
-	s.recordVisitMode(mode, host, polName, upName, ip, werr == nil, lat, "")
-	RecordTraffic(mode, host, polName, upName, ip, reqBytes, cw.n)
+	s.recordVisitMode(mode, host, groupName, upName, ip, werr == nil, lat, "")
+	RecordTraffic(mode, host, groupName, upName, ip, reqBytes, cw.n)
 	if werr != nil {
 		return
 	}
