@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"image/png"
 	"os"
 	"testing"
 )
@@ -12,13 +13,25 @@ import (
 func TestTrayIconsAndURLValidation(t *testing.T) {
 	pngSig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
-	// Validate macOS PNG icon file.
+	// Validate macOS monochrome template PNG icon file (transparent background).
 	pngBytes, err := os.ReadFile("tray_icon.png")
 	if err != nil {
 		t.Fatalf("read tray_icon.png: %v", err)
 	}
 	if !bytes.HasPrefix(pngBytes, pngSig) {
 		t.Fatalf("tray_icon.png missing PNG signature")
+	}
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("decode tray_icon.png: %v", err)
+	}
+	b := img.Bounds()
+	if b.Dx() < 32 || b.Dy() < 32 {
+		t.Fatalf("tray_icon.png too small: %dx%d", b.Dx(), b.Dy())
+	}
+	_, _, _, cornerAlpha := img.At(b.Min.X, b.Min.Y).RGBA()
+	if cornerAlpha != 0 {
+		t.Fatalf("tray_icon.png corner pixel alpha = %d, want 0 (transparent template icon)", cornerAlpha)
 	}
 
 	// Validate Windows ICO container (header + directory + embedded PNG payloads).

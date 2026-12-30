@@ -50,7 +50,7 @@ func runWithTray(cfg trayConfig, runServer func() error) error {
 	onReady := func() {
 		trayActive.Store(true)
 		if icon := trayIconBytes(); len(icon) > 0 {
-			systray.SetIcon(icon)
+			systray.SetTemplateIcon(icon, icon)
 		}
 		systray.SetTooltip(cfg.Tooltip)
 
