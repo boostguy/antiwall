@@ -232,6 +232,26 @@ func (s *SOCKSServer) isBypassTarget(host string) bool {
 	return true
 }
 
+// isPublicRawIP reports whether host is a literal public IPv4/IPv6 address.
+func isPublicRawIP(host string) bool {
+	return isUsableOverseasIP(host, true, false)
+}
+
+// shouldSniffTLS reports whether a connection to host:port should enter
+// relayTLS to inspect the TLS ClientHello SNI before dialing upstream.
+// In RegionOverseas, tun2socks (Android/iOS VPN) forwards raw destination IPs,
+// so public IPs on TLS ports must be sniffed even though isBypassTarget(rawIP)
+// returns true — otherwise China CDN racing and geo-fallback never trigger.
+func (s *SOCKSServer) shouldSniffTLS(host string, port int, bypass bool) bool {
+	if !isTLSPort(port) {
+		return false
+	}
+	if !bypass {
+		return true
+	}
+	return s.isOverseas() && isPublicRawIP(host)
+}
+
 // dialOverseasChinaEdge opens the fastest direct TCP connection to a China
 // domain from outside China. It never applies DPI/TLS evasion.
 //

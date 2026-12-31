@@ -363,6 +363,73 @@ func Upstream() string {
 	return srv.UpstreamLabel()
 }
 
+func activeRegion() edgeway.Region {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		return srv.Region()
+	}
+	return edgeway.RegionChina
+}
+
+// Region returns the active deployment region ("china" or "overseas"),
+// reading from stateFile when stopped.
+func Region(stateFile string) string {
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		return string(srv.Region())
+	}
+	st, err := edgeway.OpenState(stateFile)
+	if err != nil {
+		return string(edgeway.RegionChina)
+	}
+	reg, err := edgeway.ParseRegion(st.Settings().Region)
+	if err != nil {
+		return string(edgeway.RegionChina)
+	}
+	return string(reg)
+}
+
+// SetRegion switches between "china" (break DPI for foreign sites) and
+// "overseas" (accelerate China sites from abroad), applying live if running
+// and persisting to stateFile.
+func SetRegion(stateFile, region string) (string, error) {
+	reg, err := edgeway.ParseRegion(region)
+	if err != nil {
+		return "", err
+	}
+	mu.Lock()
+	srv := server
+	mu.Unlock()
+	if srv != nil {
+		if err := srv.SetRegion(reg); err != nil {
+			return "", err
+		}
+		mu.Lock()
+		persistLocked()
+		mu.Unlock()
+		return string(reg), nil
+	}
+	st, err := edgeway.OpenState(stateFile)
+	if err != nil {
+		return "", err
+	}
+	cfg := st.Settings()
+	if reg == edgeway.RegionChina {
+		cfg.Region = ""
+	} else {
+		cfg.Region = string(reg)
+	}
+	st.SetSettings(cfg)
+	if err := st.Save(); err != nil {
+		return "", err
+	}
+	return string(reg), nil
+}
+
 // HasSSLink reports whether an SS link is stored (live if running, or from stateFile).
 func HasSSLink(stateFile string) bool {
 	mu.Lock()

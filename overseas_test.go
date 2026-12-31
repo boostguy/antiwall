@@ -351,3 +351,38 @@ func TestOverseasTLSUnmodifiedAndGeoFallbackAndWebToggle(t *testing.T) {
 		t.Fatalf("persisted region = %q, want overseas", reloaded.Settings().Region)
 	}
 }
+
+func TestOverseasShouldSniffRawPublicIPOnTLSPort(t *testing.T) {
+	cnSrv := NewSOCKSServer(SOCKSConfig{Region: RegionChina, Quiet: true})
+	ovSrv := NewSOCKSServer(SOCKSConfig{Region: RegionOverseas, Quiet: true})
+
+	// RegionChina: raw public IP bypasses only if marked bypass; no overseas override.
+	if cnSrv.shouldSniffTLS("103.235.47.188", 443, true) {
+		t.Fatalf("RegionChina should not sniff bypassed raw IP")
+	}
+	if !cnSrv.shouldSniffTLS("103.235.47.188", 443, false) {
+		t.Fatalf("RegionChina should sniff non-bypassed TLS target")
+	}
+
+	// RegionOverseas: raw public IPs on TLS ports MUST be sniffed so tun2socks
+	// (Android/iOS VPN) can inspect SNI and trigger China CDN racing / geo-fallback.
+	for _, pubIP := range []string{"103.235.47.188", "2001:db8::1"} {
+		if !ovSrv.shouldSniffTLS(pubIP, 443, true) {
+			t.Fatalf("RegionOverseas should sniff raw public IP %s on port 443", pubIP)
+		}
+	}
+	// Non-TLS ports, private/loopback IPs, and bypassed domain names stay bypassed.
+	for _, tc := range []struct {
+		host string
+		port int
+	}{
+		{"103.235.47.188", 80},
+		{"127.0.0.1", 443},
+		{"192.168.1.1", 443},
+		{"www.google.com", 443},
+	} {
+		if ovSrv.shouldSniffTLS(tc.host, tc.port, true) {
+			t.Fatalf("RegionOverseas should NOT sniff bypassed %s:%d", tc.host, tc.port)
+		}
+	}
+}

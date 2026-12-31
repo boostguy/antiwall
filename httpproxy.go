@@ -157,7 +157,7 @@ func (s *SOCKSServer) httpConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 	focus := isFocusDomain(host, s.focus)
 	bypass := s.isBypassTarget(host)
 
-	if isTLSPort(port) && !bypass {
+	if s.shouldSniffTLS(host, port, bypass) {
 		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 			return
 		}

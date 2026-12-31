@@ -5,7 +5,10 @@
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/boostguy/edgeway/badge)](https://scorecard.dev/viewer/?uri=github.com/boostguy/edgeway)
 
-A local proxy and Android VPN that breaks through DPI censorship directly (Google, YouTube, X, Facebook, GitHub, and most HTTPS sites) without needing a VPS, with optional Shadowsocks fallback for hard-blocked or geo-restricted domains and direct bypass for domestic traffic.
+A local proxy and Android/iOS VPN with two deployment regions:
+
+- **Inside China (`-region china`, default)** — Breaks through DPI censorship directly (Google, YouTube, X, Facebook, GitHub, and most HTTPS sites) without needing a VPS, with optional Shadowsocks fallback for hard-blocked or geo-restricted domains and direct bypass for domestic traffic.
+- **Overseas (`-region overseas`)** — Accelerates China websites from outside mainland China using multi-resolver GeoDNS racing and parallel/hedged CDN edge selection (unmodified TLS/HTTP, zero VPS required), bypassing global sites directly, with optional China/CN2 upstream fallback for mainland-geo-locked apps (e.g. NetEase Music, QQ Music, iQIYI). In GitHub Actions overseas benchmarks (`linux/amd64`, 12 major China sites), warm connections were faster on **11/12 domains** (**-19% median**, `685ms → 555ms`, up to **-98%** on `www.aliyun.com`).
 
 > [!WARNING]
 > **Privacy & Leak Disclaimer:** Direct DPI evasion (`Break` mode) sends crafted/fragmented DNS and TLS packets directly from your network without an outer encrypted tunnel. Destination IPs, traffic patterns, or reconstructed handshakes may still be observed or logged. **Do not rely on `edgeway` for anonymity or high-risk threat models.** Use at your own risk.
@@ -35,16 +38,19 @@ Android & iOS VPN tunneling is powered by [`xjasonlyu/tun2socks/v2`](https://git
 Download prebuilt Android `.apk` and Windows `.exe` binaries from **[GitHub Releases](https://github.com/boostguy/edgeway/releases)**, or run from CLI:
 
 ```bash
-# Direct breakthrough mode (no server required)
+# Direct breakthrough mode inside China (no server required)
 ./edgeway
+
+# Overseas mode: accelerate China websites from abroad (no server required)
+./edgeway -region overseas
 
 # With Shadowsocks fallback (SIP002 base64 app export or plaintext)
 ./edgeway -ss "ss://BASE64@host:port#tag"
 ```
 
-Open `http://127.0.0.1:1080/` (or **Stats & Web UI** on Android) to view stats/logs, save or empty your **SS Link**, toggle **Start/Stop Shadowsocks**, add **Forced fallback** domains, or click **Update Edge IPs**.
+Open `http://127.0.0.1:1080/` (or **Stats & Web UI** on Android) to switch **Region** (`Inside China` / `Overseas`), view stats/logs, save or empty your **SS Link**, toggle **Start/Stop Shadowsocks**, add **Forced fallback** domains, or click **Update Edge IPs**.
 
-Key flags: `-ss` (fallback proxy URI), `-addr` (`127.0.0.1:1080`), `-state` (`state.json`, `0600`), `-update` (`true`, auto OS proxy), `-tray` (`true`), `-log` (`500`), `-version`.
+Key flags: `-region` (`china` | `overseas`), `-policy` (`work` | `none`), `-ss` (fallback proxy URI), `-addr` (`127.0.0.1:1080`), `-state` (`state.json`, `0600`), `-update` (`true`, auto OS proxy), `-tray` (`true`), `-log` (`500`), `-version`.
 
 ## Building
 

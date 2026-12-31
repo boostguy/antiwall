@@ -34,14 +34,23 @@ func SummarizeDNSExchange(query, resp []byte) (name string, qtype uint16, answer
 	return q.Name, q.QType, answers, true
 }
 
-// HandleDNSQuery answers a raw DNS wire query (as captured from Android's VPN
-// TUN on UDP/53) without GFW DNS poisoning:
-//   - China/LAN bypass domains are forwarded to direct mainland DNS (223.5.5.5).
-//   - Foreign/blocked domains are resolved via CircumVolve DNS evasion queries
-//     (and verified edge seeds on timeout), with poisoned IPs filtered out.
-//   - HTTPS/SVCB (QTYPE 65) on foreign domains returns empty NOERROR so mobile
-//     browsers stay on TCP/TLS rather than switching to blocked QUIC/HTTP3.
+// HandleDNSQuery answers a raw DNS wire query using RegionChina behavior
+// (mainland bypass + GFW DNS evasion + ECH-preserving HTTPS stripping).
+// Call HandleDNSQueryForRegion to select RegionOverseas behavior.
 func HandleDNSQuery(query []byte, dnsServers []string, timeout time.Duration) ([]byte, error) {
+	return HandleDNSQueryForRegion(query, dnsServers, timeout, RegionChina)
+}
+
+// HandleDNSQueryForRegion answers a raw DNS wire query (as captured from
+// Android/iOS VPN TUN on UDP/53) according to the active deployment region:
+//   - RegionChina: China/LAN bypass domains go to mainland DNS (223.5.5.5);
+//     foreign domains use CircumVolve DNS evasion (and ECH-preserving HTTPS
+//     stripping so browsers avoid blocked QUIC/HTTP3).
+//   - RegionOverseas: No GFW evasion or HTTPS/QUIC stripping. Global domains
+//     are resolved via fast public resolvers (e.g. 1.1.1.1, 8.8.8.8); China
+//     domains race public + China resolvers concurrently for fast unpoisoned
+//     answers (and Overseas TCP/TLS racing picks the best CDN IP afterward).
+func HandleDNSQueryForRegion(query []byte, dnsServers []string, timeout time.Duration, region Region) ([]byte, error) {
 	q, err := parseDNSQuestion(query)
 	if err != nil {
 		return nil, err
@@ -54,6 +63,15 @@ func HandleDNSQuery(query []byte, dnsServers []string, timeout time.Duration) ([
 	}
 
 	host := normalizeDomain(q.Name)
+
+	// On IPv4-only networks, return empty NOERROR for AAAA so apps connect over IPv4 immediately.
+	if q.QType == 28 && !hasGlobalIPv6() {
+		return buildDNSResponse(query, q, nil), nil
+	}
+
+	if region == RegionOverseas {
+		return handleOverseasDNSQuery(query, q, host, dnsServers, timeout), nil
+	}
 
 	// Tier 1: China / local bypass domains -> direct mainland DNS for fast CDN IPs.
 	if isDirectBypassTarget(host, defaultBlockedDomains) {
@@ -90,13 +108,88 @@ func HandleDNSQuery(query []byte, dnsServers []string, timeout time.Duration) ([
 		return buildDNSResponse(query, q, nil), nil
 	}
 
-	// On IPv4-only networks, return empty NOERROR for AAAA so apps connect over IPv4 immediately.
-	if q.QType == 28 && !hasGlobalIPv6() {
-		return buildDNSResponse(query, q, nil), nil
-	}
-
 	ips := resolveEvasionForDNS(host, q.QType, dnsServers, timeout)
 	return buildDNSResponse(query, q, ips), nil
+}
+
+// handleOverseasDNSQuery forwards standard UDP DNS queries cleanly without GFW
+// evasion or HTTPS/SVCB stripping. For China domains (when public resolvers are
+// configured), it also races China resolvers (223.5.5.5, 119.29.29.29).
+func handleOverseasDNSQuery(query []byte, q dnsQuestion, host string, dnsServers []string, timeout time.Duration) []byte {
+	seen := make(map[string]struct{}, len(dnsServers)+2)
+	servers := make([]string, 0, len(dnsServers)+2)
+	addServer := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if _, _, err := net.SplitHostPort(raw); err != nil {
+			raw = net.JoinHostPort(raw, "53")
+		}
+		if _, dup := seen[raw]; dup {
+			return
+		}
+		seen[raw] = struct{}{}
+		servers = append(servers, raw)
+	}
+	for _, s := range dnsServers {
+		addServer(s)
+	}
+	if IsChinaTarget(host) && hasPublicDNSServer(dnsServers) {
+		addServer("223.5.5.5:53")
+		addServer("119.29.29.29:53")
+	}
+	if len(servers) == 0 {
+		return buildDNSResponse(query, q, nil)
+	}
+
+	// Race all selected resolvers concurrently; prefer the first matching
+	// NOERROR response containing answers, falling back to the first valid reply.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	ch := make(chan []byte, len(servers))
+	var wg sync.WaitGroup
+	for _, srv := range servers {
+		wg.Add(1)
+		go func(addr string) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			resp, err := exchangeRawUDP(addr, query, timeout)
+			if err != nil || len(resp) < 12 {
+				return
+			}
+			if binary.BigEndian.Uint16(resp[0:2]) != q.TxID {
+				return
+			}
+			select {
+			case ch <- resp:
+			case <-ctx.Done():
+			}
+		}(srv)
+	}
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+
+	var fallback []byte
+	for resp := range ch {
+		rcode := resp[3] & 0x0F
+		ancount := binary.BigEndian.Uint16(resp[6:8])
+		if rcode == 0 && ancount > 0 {
+			return resp
+		}
+		if fallback == nil {
+			fallback = resp
+		}
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return buildDNSResponse(query, q, nil)
 }
 
 type dnsQuestion struct {

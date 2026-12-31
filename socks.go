@@ -982,7 +982,7 @@ func (s *SOCKSServer) handleSOCKS(c net.Conn, br *bufio.Reader) {
 	focus := isFocusDomain(req.Host, s.focus)
 	bypass := s.isBypassTarget(req.Host)
 
-	if isTLSPort(req.Port) && !bypass {
+	if s.shouldSniffTLS(req.Host, req.Port, bypass) {
 		if err := writeSocksReply(c, socksRepSuccess, nil); err != nil {
 			return
 		}
@@ -1108,7 +1108,14 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	// Tier 1: bypass (China domains, LAN/loopback) -> direct untouched.
 	if bypass {
 		start := time.Now()
-		up, derr := s.dialBypassDirect(target, port)
+		// In Overseas Mode when tun2socks passed a raw public IP and SNI resolved
+		// to a bypassed global domain, dial the original IP directly to avoid a
+		// redundant DNS lookup while still logging target (domain) in stats.
+		dialTarget := target
+		if s.isOverseas() && isPublicRawIP(dstHost) {
+			dialTarget = dstHost
+		}
+		up, derr := s.dialBypassDirect(dialTarget, port)
 		if derr != nil {
 			s.recordVisitMode(ModeBypass, target, "bypass-direct", "direct", "", false, 0, derr.Error())
 			s.log.Printf("bypass %s:%d: %v", target, port, derr)

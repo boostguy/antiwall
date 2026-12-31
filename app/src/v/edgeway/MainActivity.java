@@ -22,13 +22,17 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.method.ScrollingMovementMethod;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -119,12 +123,15 @@ public class MainActivity extends Activity {
     private TextView ssStatusText;
     private TextView logsText;
     private CheckBox allowLanCheck;
+    private Spinner regionSpinner;
     private EditText ssInput;
     private EditText forcedDomainInput;
 
     private boolean cachedHasLink;
     private boolean cachedSSOn;
     private String cachedSSDisplay = "";
+    private String cachedRegion = "china";
+    private boolean updatingRegionUI;
     private boolean ssCacheLoaded;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -244,6 +251,58 @@ public class MainActivity extends Activity {
             refresh();
         });
         root.addView(allowLanCheck);
+
+        // Region selector (china vs overseas)
+        LinearLayout regionRow = new LinearLayout(this);
+        regionRow.setOrientation(LinearLayout.HORIZONTAL);
+        regionRow.setGravity(Gravity.CENTER_VERTICAL);
+        regionRow.setPadding(0, pad / 4, 0, pad / 4);
+
+        TextView regionLabel = new TextView(this);
+        regionLabel.setText("Region: ");
+        regionLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        regionRow.addView(regionLabel);
+
+        regionSpinner = new Spinner(this);
+        ArrayAdapter<String> regionAdapter = new ArrayAdapter<>(
+                this,
+                android.R.layout.simple_spinner_item,
+                new String[] {
+                        "Inside China (break GFW)",
+                        "Overseas (speed up China sites)"
+                });
+        regionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        regionSpinner.setAdapter(regionAdapter);
+        regionSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (updatingRegionUI) {
+                    return;
+                }
+                String chosen = (position == 1) ? "overseas" : "china";
+                if (chosen.equals(cachedRegion)) {
+                    return;
+                }
+                try {
+                    String saved = Mobile.setRegion(statePath(), chosen);
+                    cachedRegion = saved;
+                    Toast.makeText(MainActivity.this,
+                            "overseas".equals(saved)
+                                    ? "Region: Overseas (accelerating China sites)"
+                                    : "Region: Inside China (DPI evasion)",
+                            Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Region error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+                ssCacheLoaded = false;
+                refresh();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        regionRow.addView(regionSpinner, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(regionRow);
 
         // SS Link section (input + Save + Empty)
         TextView ssLabel = new TextView(this);
@@ -682,7 +741,15 @@ public class MainActivity extends Activity {
             cachedHasLink = Mobile.hasSSLink(sp);
             cachedSSOn = Mobile.ssRunning(sp);
             cachedSSDisplay = Mobile.ssLabel(sp);
+            String r = Mobile.region(sp);
+            cachedRegion = (r != null && !r.isEmpty()) ? r : "china";
             ssCacheLoaded = true;
+        }
+        int wantRegionIdx = "overseas".equals(cachedRegion) ? 1 : 0;
+        if (regionSpinner.getSelectedItemPosition() != wantRegionIdx) {
+            updatingRegionUI = true;
+            regionSpinner.setSelection(wantRegionIdx);
+            updatingRegionUI = false;
         }
         boolean hasLink = cachedHasLink;
         boolean ssOn = cachedSSOn;
@@ -717,12 +784,12 @@ public class MainActivity extends Activity {
             String ssState = !hasLink ? "none" : (ssOn ? Mobile.upstream() : "stopped");
             int excludedCount = loadExcludedApps().size();
             String splitInfo = excludedCount > 0 ? " · excluded: " + excludedCount : "";
-            statusText.setText("VPN active · listen " + Mobile.addr()
+            statusText.setText("VPN active · " + cachedRegion + " · listen " + Mobile.addr()
                     + "\nSS: " + ssState + splitInfo + extra);
         } else if (running) {
-            statusText.setText("Proxy running · listen " + Mobile.addr());
+            statusText.setText("Proxy running · " + cachedRegion + " · listen " + Mobile.addr());
         } else {
-            statusText.setText("VPN stopped");
+            statusText.setText("VPN stopped · region: " + cachedRegion);
         }
         String text = Mobile.logs();
         if (!text.equals(logsText.getText().toString())) {

@@ -114,3 +114,30 @@ func TestStartPacketTunnelRoundTripAndStop(t *testing.T) {
 		t.Fatalf("WritePacket succeeded after Stop()")
 	}
 }
+
+func TestRegionPersistenceAndLiveSwitch(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	if got := Region(stateFile); got != "china" {
+		t.Fatalf("default Region = %q, want china", got)
+	}
+	saved, err := SetRegion(stateFile, "overseas")
+	if err != nil {
+		t.Fatalf("SetRegion(overseas): %v", err)
+	}
+	if saved != "overseas" || Region(stateFile) != "overseas" {
+		t.Fatalf("offline Region = %q (saved=%q), want overseas", Region(stateFile), saved)
+	}
+	if err := Start("127.0.0.1:0", stateFile); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer Stop()
+	if got := string(activeRegion()); got != "overseas" {
+		t.Fatalf("activeRegion after Start = %q, want overseas", got)
+	}
+	if _, err := SetRegion(stateFile, "china"); err != nil {
+		t.Fatalf("live SetRegion(china): %v", err)
+	}
+	if got := string(activeRegion()); got != "china" {
+		t.Fatalf("activeRegion after live switch = %q, want china", got)
+	}
+}

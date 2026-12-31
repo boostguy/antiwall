@@ -90,3 +90,69 @@ func TestParseIPListFiltersPoisonedIPv6(t *testing.T) {
 		t.Fatalf("parseIPList(AAAA) = %v, unexpected order/values", got)
 	}
 }
+
+func TestHandleDNSQueryForRegionOverseasForwardsCleanly(t *testing.T) {
+	// Mock UDP DNS server that echoes a valid 1-answer response (including for HTTPS/SVCB
+	// qtype 65, proving RegionOverseas does NOT strip HTTPS records or run GFW evasion).
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, rerr := pc.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			q, perr := parseDNSQuestion(buf[:n])
+			if perr != nil {
+				continue
+			}
+			if q.QType == 1 {
+				resp := buildDNSResponse(buf[:n], q, []net.IP{net.IPv4(203, 0, 113, 10)})
+				_, _ = pc.WriteTo(resp, addr)
+			} else if q.QType == dnsTypeHTTPS {
+				// Return NOERROR with ANCOUNT=1 dummy SvcParam payload.
+				resp := make([]byte, 0, q.EndOff+16)
+				resp = append(resp, dnsHeader(q.TxID, 0x8180, 1, 1, 0, 0)...)
+				resp = append(resp, buf[12:q.EndOff]...)
+				resp = append(resp, 0xC0, 0x0C)
+				resp = appendU16(resp, dnsTypeHTTPS)
+				resp = appendU16(resp, 1)
+				resp = append(resp, 0, 0, 0, 60)
+				resp = appendU16(resp, 3)       // RDLENGTH=3
+				resp = append(resp, 0, 1, 0x00) // priority=1, target="."
+				_, _ = pc.WriteTo(resp, addr)
+			}
+		}
+	}()
+
+	srvAddr := pc.LocalAddr().String()
+
+	// 1. Overseas HTTPS/SVCB (qtype 65) query returns the resolver's answer intact (ANCOUNT=1).
+	qHTTPS := buildPlainDNSQuery(0x2222, "www.google.com", dnsTypeHTTPS)
+	respHTTPS, err := HandleDNSQueryForRegion(qHTTPS, []string{srvAddr}, 300*time.Millisecond, RegionOverseas)
+	if err != nil {
+		t.Fatalf("HandleDNSQueryForRegion(overseas HTTPS): %v", err)
+	}
+	if an := binary.BigEndian.Uint16(respHTTPS[6:8]); an != 1 {
+		t.Fatalf("overseas HTTPS ANCOUNT = %d, want 1 (must not be stripped)", an)
+	}
+
+	// 2. Overseas A query forwards cleanly and returns resolver answer.
+	qA := buildPlainDNSQuery(0x3333, "www.example.com", 1)
+	respA, err := HandleDNSQueryForRegion(qA, []string{srvAddr}, 300*time.Millisecond, RegionOverseas)
+	if err != nil {
+		t.Fatalf("HandleDNSQueryForRegion(overseas A): %v", err)
+	}
+	parsedA, err := ParseDNSResponse(respA)
+	if err != nil {
+		t.Fatalf("ParseDNSResponse(overseas A): %v", err)
+	}
+	if len(parsedA.IPs) != 1 || parsedA.IPs[0].String() != "203.0.113.10" {
+		t.Fatalf("overseas A IPs = %v, want [203.0.113.10]", parsedA.IPs)
+	}
+}

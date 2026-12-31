@@ -145,7 +145,7 @@ func (c *dnsEvasionPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	}
 	query := append([]byte(nil), p...)
 	go func() {
-		resp, err := edgeway.HandleDNSQuery(query, edgeway.DefaultDNSServers, 1500*time.Millisecond)
+		resp, err := edgeway.HandleDNSQueryForRegion(query, edgeway.DefaultDNSServers, 1500*time.Millisecond, activeRegion())
 		if err != nil || len(resp) == 0 {
 			return
 		}
