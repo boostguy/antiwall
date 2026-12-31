@@ -1,0 +1,56 @@
+name: Overseas Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Warm/baseline iterations per domain'
+        required: false
+        default: '3'
+        type: string
+      domains:
+        description: 'Optional comma-separated China domains (empty = built-in top 12)'
+        required: false
+        default: ''
+        type: string
+      timeout:
+        description: 'Per-request timeout (e.g. 8s)'
+        required: false
+        default: '8s'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Benchmark (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run overseas-to-China benchmark
+        run: |
+          ARGS="-runs=${{ inputs.runs || '3' }} -timeout=${{ inputs.timeout || '8s' }} -md-out=bench-summary.md"
+          if [ -n "${{ inputs.domains }}" ]; then
+            ARGS="${ARGS} -domains=${{ inputs.domains }}"
+          fi
+          go run tools/bench_overseas.go ${ARGS}
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f bench-summary.md ]; then
+            cat bench-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -155,7 +155,7 @@ func (s *SOCKSServer) httpConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 		return
 	}
 	focus := isFocusDomain(host, s.focus)
-	bypass := isDirectBypassTarget(host, s.focus)
+	bypass := s.isBypassTarget(host)
 
 	if isTLSPort(port) && !bypass {
 		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
@@ -210,7 +210,7 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 	reqBytes := int64(len(rawReq))
 
 	focus := isFocusDomain(host, s.focus)
-	bypass := isDirectBypassTarget(host, s.focus)
+	bypass := s.isBypassTarget(host)
 
 	tryRoundTrip := func(up net.Conn, splitHost bool) (*http.Response, error) {
 		if splitHost {
@@ -265,16 +265,32 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 		}
 	} else {
 		mode = ModeBreak
-		groupName = "http-host-split"
-		start := time.Now()
-		up, err = s.dialBreakDirect(host, port, focus)
-		if err == nil {
-			ip = remoteIP(up)
-			resp, err = tryRoundTrip(up, true)
-			lat = time.Since(start)
-			if err != nil {
-				_ = up.Close()
-				up = nil
+		if s.isOverseas() {
+			// Overseas Mode: race China CDN edges directly with unmodified HTTP.
+			groupName = groupChinaEdge.Name
+			start := time.Now()
+			up, _, err = s.dialOverseasChinaEdge(host, port)
+			if err == nil {
+				ip = remoteIP(up)
+				resp, err = tryRoundTrip(up, false)
+				lat = time.Since(start)
+				if err != nil {
+					_ = up.Close()
+					up = nil
+				}
+			}
+		} else {
+			groupName = "http-host-split"
+			start := time.Now()
+			up, err = s.dialBreakDirect(host, port, focus)
+			if err == nil {
+				ip = remoteIP(up)
+				resp, err = tryRoundTrip(up, true)
+				lat = time.Since(start)
+				if err != nil {
+					_ = up.Close()
+					up = nil
+				}
 			}
 		}
 		if err != nil {

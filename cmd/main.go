@@ -24,6 +24,7 @@ func main() {
 	flag.CommandLine.SetOutput(os.Stderr)
 
 	showVersion := flag.Bool("version", false, "print edgeway version and exit")
+	regionFlag := flag.String("region", "china", "user region: china (break DPI for foreign sites) or overseas (accelerate China sites from abroad)")
 	policyFlag := flag.String("policy", "work", "routing policy: 1|work (3-tier + forced-fallback domains) or 2|none (3-tier without forced-fallback domains)")
 	ssFlag := flag.String("ss", "", "fallback proxy link: ss://method:pass@host:port (AEAD) or socks5://host:port (empty disables fallback)")
 	updateFlag := flag.Bool("update", true, "update OS system HTTP and HTTPS proxy (macOS Wi-Fi / Windows Internet Settings) to -addr on startup and disable on exit")
@@ -52,8 +53,8 @@ func main() {
 	edgeway.SetStats(state.Stats())
 	defer func() { _ = state.Save() }()
 
-	policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, err := resolveStartupSettings(
-		state.Settings(), explicit, *policyFlag, *ssFlag, *addr,
+	region, policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, err := resolveStartupSettings(
+		state.Settings(), explicit, *regionFlag, *policyFlag, *ssFlag, *addr,
 	)
 	if err != nil {
 		showFatalError(err.Error())
@@ -106,6 +107,7 @@ func main() {
 		Resolver:   rc,
 		Stats:      state.Stats(),
 		Logs:       memLog,
+		Region:     region,
 		PolicyMode: policyMode,
 		Upstream:   activeFallback,
 		StateFile:  resolvedStateFile,
@@ -127,8 +129,8 @@ func main() {
 		}
 	}
 
-	fmt.Printf("edgeway %s listening on %s (ss=%s, log=%d lines, state=%s)\n",
-		version, listenAddr, activeFallback, *logLines, resolvedStateFile)
+	fmt.Printf("edgeway %s listening on %s (region=%s, ss=%s, log=%d lines, state=%s)\n",
+		version, listenAddr, region, activeFallback, *logLines, resolvedStateFile)
 	if lan := edgeway.LANProxyAddrs(listenAddr); len(lan) > 0 {
 		fmt.Printf("Wi-Fi / LAN proxy: %s\n", strings.Join(lan, ", "))
 	}
@@ -140,6 +142,7 @@ func main() {
 		Resolver:             rc,
 		Seeds:                edgeway.DefaultGoogleSeeds,
 		FocusDomains:         focus,
+		Region:               region,
 		PolicyMode:           policyMode,
 		CustomForcedFallback: forcedDomains,
 		DialTimeout:          5 * time.Second,
@@ -161,6 +164,9 @@ func main() {
 			SSEnabled:      edgeway.BoolPtr(srv.SSEnabledSetting()),
 			Addr:           srv.ListenAddr(),
 			ForcedFallback: srv.CustomForcedFallbackDomains(),
+		}
+		if srv.Region() != edgeway.RegionChina {
+			cfg.Region = string(srv.Region())
 		}
 		if srv.PolicyMode() != edgeway.PolicyWork {
 			cfg.Policy = string(srv.PolicyMode())
@@ -216,8 +222,21 @@ func main() {
 func resolveStartupSettings(
 	saved edgeway.AppSettings,
 	explicit map[string]bool,
-	policyFlag, ssFlag, addrFlag string,
-) (edgeway.PolicyMode, string, *edgeway.UpstreamProxy, bool, string, []string, error) {
+	regionFlag, policyFlag, ssFlag, addrFlag string,
+) (edgeway.Region, edgeway.PolicyMode, string, *edgeway.UpstreamProxy, bool, string, []string, error) {
+	regionStr := regionFlag
+	if !explicit["region"] && strings.TrimSpace(saved.Region) != "" {
+		regionStr = saved.Region
+	}
+	region, err := edgeway.ParseRegion(regionStr)
+	if err != nil {
+		if explicit["region"] {
+			return "", "", "", nil, false, "", nil, fmt.Errorf("region: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "ignoring invalid saved region %q: %v\n", saved.Region, err)
+		region = edgeway.RegionChina
+	}
+
 	policyStr := policyFlag
 	if !explicit["policy"] && strings.TrimSpace(saved.Policy) != "" {
 		policyStr = saved.Policy
@@ -225,12 +244,12 @@ func resolveStartupSettings(
 	policyMode, err := edgeway.ParsePolicyMode(policyStr)
 	if err != nil {
 		if explicit["policy"] {
-			return "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
+			return "", "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "ignoring invalid saved policy %q: %v\n", saved.Policy, err)
 		policyMode, err = edgeway.ParsePolicyMode(policyFlag)
 		if err != nil {
-			return "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
+			return "", "", "", nil, false, "", nil, fmt.Errorf("policy: %w", err)
 		}
 	}
 
@@ -245,7 +264,7 @@ func resolveStartupSettings(
 	upstream, err := edgeway.ParseUpstreamProxy(upstreamSpec)
 	if err != nil {
 		if explicit["ss"] {
-			return "", "", nil, false, "", nil, fmt.Errorf("ss: %w", err)
+			return "", "", "", nil, false, "", nil, fmt.Errorf("ss: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "ignoring invalid saved ss link: %v\n", err)
 		upstreamSpec = ""
@@ -259,7 +278,7 @@ func resolveStartupSettings(
 	}
 
 	forcedDomains := append([]string(nil), saved.ForcedFallback...)
-	return policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, nil
+	return region, policyMode, upstreamSpec, upstream, ssEnabled, listenAddr, forcedDomains, nil
 }
 
 // resolveStatePath resolves the default relative state.json path cleanly when

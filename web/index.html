@@ -501,6 +501,21 @@ footer img {
 </thead>
 <tbody>
 <tr>
+  <td>Region</td>
+  <td>
+    {{if .IsOverseas}}<span class="status-on"><b>Overseas</b></span> <span class="muted">(accelerate China sites · bypass global)</span>{{else}}<b>Inside China</b> <span class="muted">(break DPI for foreign sites · bypass China)</span>{{end}}
+  </td>
+  <td>
+    <form class="inline" method="post" action="/settings/region">
+      <select name="region" aria-label="Region">
+        <option value="china"{{if not .IsOverseas}} selected{{end}}>Inside China (break GFW)</option>
+        <option value="overseas"{{if .IsOverseas}} selected{{end}}>Overseas (speed up China sites)</option>
+      </select>
+      <button class="primary" type="submit">Apply</button>
+    </form>
+  </td>
+</tr>
+<tr>
   <td>Listen address</td>
   <td>
     <code>{{.ListenAddr}}</code> <span class="muted">(HTTP / HTTPS / SOCKS5 / Web UI)</span>

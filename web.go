@@ -26,6 +26,7 @@ type WebConfig struct {
 	Resolver   *ResolverCache
 	Stats      *Stats
 	Logs       *MemLog
+	Region     Region
 	PolicyMode PolicyMode
 	Upstream   string
 	StateFile       string
@@ -74,6 +75,7 @@ func NewWebServer(cfg WebConfig) *WebServer {
 	mux.HandleFunc("/settings/ss", w.updateSS)
 	mux.HandleFunc("/settings/forced", w.updateForced)
 	mux.HandleFunc("/settings/listen", w.updateListen)
+	mux.HandleFunc("/settings/region", w.updateRegion)
 	w.mux = mux
 	w.srv = &http.Server{
 		Addr:              cfg.Addr,
@@ -156,10 +158,18 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		ssStored = upstream
 		hasSS = true
 	}
+	region := w.cfg.Region
+	if region == "" {
+		region = RegionChina
+	}
 	defaultForced := defaultForcedFallbackDomains
+	if region == RegionOverseas {
+		defaultForced = defaultOverseasForcedFallbackDomains
+	}
 	var customForced []string
 	listenAddr := net.JoinHostPort(w.cfg.SOCKSHost, fmt.Sprint(w.cfg.SOCKSPort))
 	if p := w.liveProxy(); p != nil {
+		region = p.Region()
 		upstream = p.UpstreamLabel()
 		ssStored = p.StoredUpstreamLabel()
 		hasSS = p.HasStoredUpstream()
@@ -208,6 +218,8 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		LANOption       string
 		AllowLAN        bool
 		LANAddrs        []string
+		Region          Region
+		IsOverseas      bool
 		Upstream        string
 		SSStored        string
 		HasSS           bool
@@ -236,6 +248,8 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		LANOption:       net.JoinHostPort("0.0.0.0", fmt.Sprint(listenPort)),
 		AllowLAN:        allowLAN,
 		LANAddrs:        lanAddrs,
+		Region:          region,
+		IsOverseas:      region == RegionOverseas,
 		Upstream:        upstream,
 		SSStored:        ssStored,
 		HasSS:           hasSS,
@@ -397,6 +411,37 @@ func (w *WebServer) updateListen(rw http.ResponseWriter, r *http.Request) {
 	redirectMsg(rw, "msg", msg)
 }
 
+func (w *WebServer) updateRegion(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	p := w.liveProxy()
+	if p == nil {
+		redirectMsg(rw, "error", "proxy server is not attached")
+		return
+	}
+	reg, err := ParseRegion(r.FormValue("region"))
+	if err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	if err := p.SetRegion(reg); err != nil {
+		redirectMsg(rw, "error", err.Error())
+		return
+	}
+	w.persistSettings(p)
+	if reg == RegionOverseas {
+		redirectMsg(rw, "msg", "Region switched to Overseas (speed up China sites; bypass global traffic)")
+	} else {
+		redirectMsg(rw, "msg", "Region switched to Inside China (break DPI for foreign sites; bypass China traffic)")
+	}
+}
+
 func (w *WebServer) persistSettings(p *SOCKSServer) {
 	if w.cfg.State == nil || p == nil {
 		return
@@ -406,6 +451,9 @@ func (w *WebServer) persistSettings(p *SOCKSServer) {
 		SSEnabled:      BoolPtr(p.SSEnabledSetting()),
 		Addr:           p.ListenAddr(),
 		ForcedFallback: p.CustomForcedFallbackDomains(),
+	}
+	if p.Region() != RegionChina {
+		cfg.Region = string(p.Region())
 	}
 	if p.PolicyMode() != PolicyWork {
 		cfg.Policy = string(p.PolicyMode())

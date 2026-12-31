@@ -170,11 +170,16 @@ func startCore(addr, stateFile string) error {
 		activeUpstream = upstream.String()
 	}
 
+	region, err := edgeway.ParseRegion(saved.Region)
+	if err != nil {
+		region = edgeway.RegionChina
+	}
 	w := edgeway.NewWebServer(edgeway.WebConfig{
 		State:           st,
 		Resolver:        rc,
 		Stats:           st.Stats(),
 		Logs:            logs,
+		Region:          region,
 		PolicyMode:      edgeway.PolicyWork,
 		Upstream:        activeUpstream,
 		StateFile:       stateFile,
@@ -192,6 +197,7 @@ func startCore(addr, stateFile string) error {
 		Resolver:             rc,
 		Seeds:                edgeway.DefaultGoogleSeeds,
 		FocusDomains:         edgeway.DefaultFocusDomains(),
+		Region:               region,
 		PolicyMode:           edgeway.PolicyWork,
 		CustomForcedFallback: saved.ForcedFallback,
 		DialTimeout:          5 * time.Second,
@@ -226,12 +232,16 @@ func persistLocked() {
 	if state == nil || server == nil {
 		return
 	}
-	state.SetSettings(edgeway.AppSettings{
+	cfg := edgeway.AppSettings{
 		SS:             server.UpstreamSpec(),
 		SSEnabled:      edgeway.BoolPtr(server.SSEnabledSetting()),
 		Addr:           server.ListenAddr(),
 		ForcedFallback: server.CustomForcedFallbackDomains(),
-	})
+	}
+	if server.Region() != edgeway.RegionChina {
+		cfg.Region = string(server.Region())
+	}
+	state.SetSettings(cfg)
 	_ = state.Save()
 }
 

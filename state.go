@@ -21,6 +21,7 @@ const (
 // AppSettings holds persistent runtime settings stored in the owner-only (0600)
 // state.json file alongside the IP cache and statistics.
 type AppSettings struct {
+	Region         string   `json:"region,omitempty"`
 	Policy         string   `json:"policy,omitempty"`
 	SS             string   `json:"ss,omitempty"`
 	SSEnabled      *bool    `json:"ss_enabled,omitempty"`
@@ -53,7 +54,7 @@ func (a AppSettings) clone() AppSettings {
 }
 
 func (a AppSettings) isZero() bool {
-	return a.Policy == "" && a.SS == "" && a.SSEnabled == nil && a.Addr == "" && len(a.ForcedFallback) == 0
+	return a.Region == "" && a.Policy == "" && a.SS == "" && a.SSEnabled == nil && a.Addr == "" && len(a.ForcedFallback) == 0
 }
 
 type stateFile struct {

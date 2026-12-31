@@ -112,6 +112,17 @@ type SOCKSConfig struct {
 	Seeds        []string
 	FocusDomains []string
 
+	// Region selects inside-China DPI evasion (RegionChina, default) or
+	// overseas China-site acceleration (RegionOverseas).
+	Region Region
+
+	// OverseasDNSServers optionally overrides the UDP resolvers queried during
+	// cold Overseas Mode edge discovery (defaults to overseasDNSResolvers).
+	OverseasDNSServers []string
+	// AllowLoopbackOverseas permits loopback IPs in Overseas Mode cold DNS
+	// discovery (used only by unit tests).
+	AllowLoopbackOverseas bool
+
 	// PolicyMode controls forced-fallback domain routing (PolicyWork vs PolicyNone).
 	PolicyMode PolicyMode
 	// ForcedFallbackDomains overrides defaultForcedFallbackDomains when PolicyMode == PolicyWork.
@@ -170,6 +181,7 @@ type SOCKSServer struct {
 	log            *log.Logger
 
 	cfgMu           sync.RWMutex
+	region          Region
 	policyMode      PolicyMode
 	storedUpstream  *UpstreamProxy
 	upstreamEnabled bool
@@ -215,14 +227,15 @@ func NewSOCKSServer(cfg SOCKSConfig) *SOCKSServer {
 	if cfg.DNSTimeout <= 0 {
 		cfg.DNSTimeout = 800 * time.Millisecond
 	}
+	if cfg.Region == "" {
+		cfg.Region = RegionChina
+	}
 	if cfg.PolicyMode == "" {
 		cfg.PolicyMode = PolicyWork
 	}
 	var forced []string
 	if len(cfg.ForcedFallbackDomains) > 0 {
 		forced = append([]string(nil), cfg.ForcedFallbackDomains...)
-	} else {
-		forced = append([]string(nil), defaultForcedFallbackDomains...)
 	}
 	out := cfg.LogWriter
 	if out == nil {
@@ -252,6 +265,7 @@ func NewSOCKSServer(cfg SOCKSConfig) *SOCKSServer {
 	srv := &SOCKSServer{
 		cfg:             cfg,
 		focus:           append([]string(nil), cfg.FocusDomains...),
+		region:          cfg.Region,
 		policyMode:      cfg.PolicyMode,
 		forcedFallback:  forced,
 		customForced:    customForced,
@@ -266,6 +280,45 @@ func NewSOCKSServer(cfg SOCKSConfig) *SOCKSServer {
 	}
 	srv.lnCond = sync.NewCond(&srv.lnMu)
 	return srv
+}
+
+// Region returns the currently active deployment region (RegionChina or RegionOverseas).
+func (s *SOCKSServer) Region() Region {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.region == "" {
+		return RegionChina
+	}
+	return s.region
+}
+
+// SetRegion switches between inside-China DPI evasion (RegionChina) and
+// overseas China acceleration (RegionOverseas) immediately for new connections.
+func (s *SOCKSServer) SetRegion(region Region) error {
+	if region != RegionChina && region != RegionOverseas {
+		return fmt.Errorf("unknown region %q (use china or overseas)", region)
+	}
+	s.cfgMu.Lock()
+	prev := s.region
+	s.region = region
+	s.cfgMu.Unlock()
+	if prev != region {
+		s.log.Printf("region changed: %s -> %s", prev, region)
+	}
+	return nil
+}
+
+// defaultForcedLocked returns the active built-in forced-fallback list for the
+// current region (unless an explicit ForcedFallbackDomains override was set).
+// Caller must hold s.cfgMu (read or write lock).
+func (s *SOCKSServer) defaultForcedLocked() []string {
+	if len(s.forcedFallback) > 0 {
+		return s.forcedFallback
+	}
+	if s.region == RegionOverseas {
+		return defaultOverseasForcedFallbackDomains
+	}
+	return defaultForcedFallbackDomains
 }
 
 // PolicyMode returns the currently active routing policy (PolicyWork or PolicyNone).
@@ -458,9 +511,12 @@ func (s *SOCKSServer) SetUpstream(spec string) error {
 	return nil
 }
 
-// DefaultForcedFallbackDomains returns the built-in forced-fallback domain list.
+// DefaultForcedFallbackDomains returns the built-in forced-fallback domain list
+// for the currently active region.
 func (s *SOCKSServer) DefaultForcedFallbackDomains() []string {
-	return append([]string(nil), s.forcedFallback...)
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return append([]string(nil), s.defaultForcedLocked()...)
 }
 
 // CustomForcedFallbackDomains returns the user-added forced-fallback domains.
@@ -478,7 +534,7 @@ func (s *SOCKSServer) AddForcedFallbackDomain(raw string) (string, error) {
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	for _, existing := range s.forcedFallback {
+	for _, existing := range s.defaultForcedLocked() {
 		if normalizeDomain(existing) == d {
 			return d, fmt.Errorf("%s is already in the built-in forced-fallback list", d)
 		}
@@ -512,15 +568,17 @@ func (s *SOCKSServer) RemoveForcedFallbackDomain(raw string) bool {
 }
 
 // ForcedFallbackDomains returns the currently active forced-fallback domains
-// (built-in defaults plus user-added domains; empty when PolicyMode is PolicyNone).
+// (built-in defaults for the active region plus user-added domains; empty when
+// PolicyMode is PolicyNone).
 func (s *SOCKSServer) ForcedFallbackDomains() []string {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	if s.policyMode != PolicyWork {
 		return nil
 	}
-	out := make([]string, 0, len(s.forcedFallback)+len(s.customForced))
-	out = append(out, s.forcedFallback...)
+	base := s.defaultForcedLocked()
+	out := make([]string, 0, len(base)+len(s.customForced))
+	out = append(out, base...)
 	out = append(out, s.customForced...)
 	return out
 }
@@ -592,7 +650,7 @@ func (s *SOCKSServer) closeActiveUpstreamConns() {
 func (s *SOCKSServer) isForcedFallback(host string) bool {
 	s.cfgMu.RLock()
 	mode := s.policyMode
-	base := s.forcedFallback
+	base := s.defaultForcedLocked()
 	custom := append([]string(nil), s.customForced...)
 	s.cfgMu.RUnlock()
 	if mode != PolicyWork {
@@ -911,7 +969,7 @@ func (s *SOCKSServer) handleSOCKS(c net.Conn, br *bufio.Reader) {
 	}
 
 	focus := isFocusDomain(req.Host, s.focus)
-	bypass := isDirectBypassTarget(req.Host, s.focus)
+	bypass := s.isBypassTarget(req.Host)
 
 	if isTLSPort(req.Port) && !bypass {
 		if err := writeSocksReply(c, socksRepSuccess, nil); err != nil {
@@ -957,7 +1015,7 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	}
 
 	if err != nil && len(records) == 0 {
-		bypass := isDirectBypassTarget(dstHost, s.focus)
+		bypass := s.isBypassTarget(dstHost)
 		if bypass {
 			start := time.Now()
 			up, derr := s.dialBypassDirect(dstHost, port)
@@ -1014,7 +1072,7 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	} else if sni != "" && net.ParseIP(dstHost) != nil {
 		target = sni
 	}
-	bypass := isDirectBypassTarget(target, s.focus)
+	bypass := s.isBypassTarget(target)
 
 	if !isTLS {
 		up, mode, groupName, ip, lat, derr := s.dialThreeTier(target, port, focus, bypass)
@@ -1064,7 +1122,14 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 		return
 	}
 
-	// Tier 2: break (direct CircumVolve TLS fragmentation strategies by domain group).
+	// Overseas Mode: accelerate China targets via multi-resolver DNS + parallel
+	// CDN edge racing using UNMODIFIED TLS (no DPI framing evasion).
+	if s.isOverseas() {
+		s.relayOverseasTLS(client, br, records, flightBytes, target, port)
+		return
+	}
+
+	// Tier 2 (RegionChina): break (direct CircumVolve TLS fragmentation strategies by domain group).
 	grp := groupForeign
 	if focus {
 		grp = domainGroupFor(target)
@@ -1361,14 +1426,26 @@ func (s *SOCKSServer) dialThreeTier(host string, port int, focus, bypass bool) (
 		return fb, ModeFallback, groupForcedFallback.Name, addr, time.Since(fbStart), nil
 	}
 
-	start := time.Now()
-	up, err := s.dialBreakDirect(host, port, focus)
-	if err == nil {
-		groupName := "direct-tcp"
-		if focus {
-			groupName = domainGroupFor(host).Name
+	var (
+		up  net.Conn
+		lat time.Duration
+		err error
+	)
+	if s.isOverseas() {
+		up, lat, err = s.dialOverseasChinaEdge(host, port)
+		if err == nil {
+			return up, ModeBreak, groupChinaEdge.Name, remoteIP(up), lat, nil
 		}
-		return up, ModeBreak, groupName, remoteIP(up), time.Since(start), nil
+	} else {
+		start := time.Now()
+		up, err = s.dialBreakDirect(host, port, focus)
+		if err == nil {
+			groupName := "direct-tcp"
+			if focus {
+				groupName = domainGroupFor(host).Name
+			}
+			return up, ModeBreak, groupName, remoteIP(up), time.Since(start), nil
+		}
 	}
 
 	if curUp := s.currentUpstream(); curUp != nil {
