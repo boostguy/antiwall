@@ -218,6 +218,20 @@ func TestOverseasColdStreamingRaceBeatsSlowResolver(t *testing.T) {
 	if rec == nil || len(rec.Reachable(10*time.Minute, time.Now())) == 0 {
 		t.Fatalf("winning IP not cached in IPCache: %+v", rec)
 	}
+
+	// Verify warmOverseasIPs keeps the proven fastest IP first and exposes
+	// unchecked discovered CDN IPs behind it as 0ms-DNS hedge backups.
+	now := time.Now()
+	rc.Cache().SetResolved("warm-hedge.example.cn", []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"}, now)
+	rc.Cache().Mark("warm-hedge.example.cn", "2.2.2.2", IPReachable, 12*time.Millisecond, "", now)
+	rc.Cache().Mark("warm-hedge.example.cn", "3.3.3.3", IPBlocked, 0, "timeout", now)
+	warmIPs, primaryLat := s.warmOverseasIPs("warm-hedge.example.cn")
+	if len(warmIPs) != 2 || warmIPs[0] != "2.2.2.2" || warmIPs[1] != "1.1.1.1" {
+		t.Fatalf("warmOverseasIPs = %v, want [2.2.2.2 1.1.1.1]", warmIPs)
+	}
+	if primaryLat != 12*time.Millisecond {
+		t.Fatalf("primaryLat = %v, want 12ms", primaryLat)
+	}
 }
 
 func TestOverseasTLSUnmodifiedAndGeoFallbackAndWebToggle(t *testing.T) {

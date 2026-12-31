@@ -108,9 +108,11 @@ var (
 	// Adaptive warm-cache hedge bounds: wait ~2x the cached primary IP's
 	// historical RTT (clamped between Min and Max) before hedging backup IPs.
 	// Fast local CDN edges (1–30ms) recover from SYN loss in 80ms, while
-	// distant mainland origins (150–220ms) avoid unnecessary hedge sockets.
+	// trans-Pacific mainland origins (170–230ms) get headroom up to 350ms to
+	// avoid needless hedge sockets on normal jitter while still beating the
+	// ~1000ms OS TCP SYN retransmit by ~3x.
 	overseasHedgeMinDelay = 80 * time.Millisecond
-	overseasHedgeMaxDelay = 220 * time.Millisecond
+	overseasHedgeMaxDelay = 350 * time.Millisecond
 
 	// overseasBlockedTTL is the cooldown before retrying a China edge IP whose
 	// TCP dial failed.
@@ -272,9 +274,11 @@ func (s *SOCKSServer) overseasDialCap() time.Duration {
 	return t
 }
 
-// warmOverseasIPs returns fresh, latency-sorted reachable IPs from IPCache
-// along with the primary IP's historical RTT (used to compute an adaptive
-// hedge delay). IPv6 candidates are skipped when the host has no global IPv6.
+// warmOverseasIPs returns latency-sorted warm candidate IPs from IPCache
+// (proven fastest reachable IPs first, followed by other discovered unchecked
+// CDN IPs as 0ms-DNS hedge backups, excluding recently blocked IPs) along with
+// the primary IP's historical RTT for adaptive hedging.
+// Returns nil if no IP is freshly reachable (forcing a fresh cold DNS race).
 func (s *SOCKSServer) warmOverseasIPs(host string) ([]string, time.Duration) {
 	if s.cfg.Resolver == nil {
 		return nil, 0
@@ -288,9 +292,10 @@ func (s *SOCKSServer) warmOverseasIPs(host string) ([]string, time.Duration) {
 	if len(reach) == 0 {
 		return nil, 0
 	}
+	cands := rec.Candidates(s.cfg.CacheTTL, overseasBlockedTTL, now)
 	v6Avail := hasGlobalIPv6()
-	out := make([]string, 0, len(reach))
-	for _, ip := range reach {
+	out := make([]string, 0, len(cands))
+	for _, ip := range cands {
 		if !v6Avail && isIPv6String(ip) {
 			continue
 		}

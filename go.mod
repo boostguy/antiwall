@@ -4,7 +4,7 @@ go 1.26.3
 
 require (
 	fyne.io/systray v1.12.2
-	github.com/quic-go/quic-go v0.59.0
+	github.com/quic-go/quic-go v0.59.1
 	github.com/shadowsocks/go-shadowsocks2 v0.1.5
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca

@@ -19,8 +19,11 @@ on:
         default: '8s'
         type: string
 
-permissions:
-  contents: read
+permissions: read-all
+
+concurrency:
+  group: benchmark-overseas
+  cancel-in-progress: false
 
 jobs:
   benchmark:
@@ -32,21 +35,27 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           check-latest: true
 
       - name: Run overseas-to-China benchmark
+        env:
+          BENCH_RUNS: ${{ inputs.runs || '3' }}
+          BENCH_TIMEOUT: ${{ inputs.timeout || '8s' }}
+          BENCH_DOMAINS: ${{ inputs.domains }}
         run: |
-          ARGS="-runs=${{ inputs.runs || '3' }} -timeout=${{ inputs.timeout || '8s' }} -md-out=bench-summary.md"
-          if [ -n "${{ inputs.domains }}" ]; then
-            ARGS="${ARGS} -domains=${{ inputs.domains }}"
+          args=("-runs=${BENCH_RUNS}" "-timeout=${BENCH_TIMEOUT}" "-md-out=bench-summary.md")
+          if [ -n "${BENCH_DOMAINS}" ]; then
+            args+=("-domains=${BENCH_DOMAINS}")
           fi
-          go run tools/bench_overseas.go ${ARGS}
+          go run tools/bench_overseas.go "${args[@]}"
 
       - name: Publish summary
         if: always()
@@ -54,3 +63,12 @@ jobs:
           if [ -f bench-summary.md ]; then
             cat bench-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-${{ matrix.os }}
+          path: bench-summary.md
+          retention-days: 14
+          if-no-files-found: ignore

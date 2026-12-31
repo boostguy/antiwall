@@ -11,8 +11,8 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: write
+# Restrict top-level token permissions to read-only (OpenSSF Token-Permissions).
+permissions: read-all
 
 concurrency:
   group: release
@@ -21,17 +21,25 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve version
         id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
             [[ "$TAG" == v* ]] || TAG="v${TAG}"
           else
             LAST_TAG=$(git ls-remote --tags --refs origin 'refs/tags/v[0-9]*.[0-9]*.[0-9]*' \
@@ -62,7 +70,7 @@ jobs:
           echo "Release version: ${TAG} (version=${VERSION}, versionCode=${VERSION_CODE})"
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           check-latest: true
@@ -74,13 +82,14 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
           make win
           mkdir -p dist
-          cp edgeway.exe "dist/edgeway-windows-amd64-${{ steps.ver.outputs.tag }}.exe"
+          cp edgeway.exe "dist/edgeway-windows-amd64-${RELEASE_TAG}.exe"
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -97,8 +106,9 @@ jobs:
 
       - name: Install gomobile
         run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
+          # Pinned to the exact golang.org/x/mobile pseudo-version in go.mod (OpenSSF Pinned-Dependencies).
+          go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
           GOPATH_BIN="$(go env GOPATH)/bin"
           echo "$GOPATH_BIN" >> "$GITHUB_PATH"
           "$GOPATH_BIN/gomobile" init
@@ -116,12 +126,13 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           make apk
-          cp app/edgeway.apk "dist/edgeway-android-arm64-${{ steps.ver.outputs.tag }}.apk"
+          cp app/edgeway.apk "dist/edgeway-android-arm64-${RELEASE_TAG}.apk"
 
       - name: Generate checksums
         run: |
@@ -129,11 +140,20 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.exe
+            dist/*.apk
+            dist/SHA256SUMS.txt
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          gh release create "${{ steps.ver.outputs.tag }}" \
+          gh release create "${RELEASE_TAG}" \
             dist/* \
-            --title "edgeway ${{ steps.ver.outputs.tag }}" \
+            --title "edgeway ${RELEASE_TAG}" \
             --generate-notes
