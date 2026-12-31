@@ -138,7 +138,7 @@ func TestWebIndexRendersStatsAndCurlTest(t *testing.T) {
 		"<h2>Modes ",
 		"<h2>Groups ",
 		`<details class="section-collapse" id="domains">`,
-		"<h2>IPs ",
+		`<details class="section-collapse" id="ips">`,
 		"www.baidu.com",
 		"www.google.com",
 	} {
@@ -180,12 +180,11 @@ func TestWebStatsPlainHTML(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`<a href="#ips">IPs</a>`,
-		`<section id="ips">`,
 		"<h2>Strategies ",
 		"<h2>Upstreams ",
 		"<h2>Groups ",
 		`<details class="section-collapse" id="domains">`,
-		"<h2>IPs ",
+		`<details class="section-collapse" id="ips">`,
 		`<th data-sort="num">Fail</th>`,
 		`<th data-sort="num">Resp Bytes</th>`,
 		`<details class="cell-details"><summary>x-web <span class="muted">(1)</span></summary>`,
