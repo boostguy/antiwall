@@ -736,8 +736,8 @@ footer img {
 </div>
 </details>
 
-<section id="ips">
-<h2>IPs <span class="hint">destination endpoints · click headers to sort</span></h2>
+<details class="section-collapse" id="ips">
+<summary>IPs <span class="count">({{len .Stats.IPs}})</span> <span class="hint">click to expand · click headers to sort</span></summary>
 <div class="table-wrap">
 <table class="data-table sortable">
 <thead>
@@ -757,7 +757,7 @@ footer img {
 {{end}}
 </table>
 </div>
-</section>
+</details>
 
 <footer>
   <a href="https://github.com/boostguy/edgeway" target="_blank" rel="noopener noreferrer">edgeway on GitHub</a>
