@@ -495,9 +495,9 @@ func collectEdgeGroups(opts EdgeUpdateOptions) []edgeDomainGroup {
 				addDomainToGroup(g, t)
 			}
 		case "github":
-			g.dnsHosts = []string{"github.com", "www.github.com"}
+			g.dnsHosts = []string{"github.com", "www.github.com", "gist.github.com"}
 			g.seedIPs = append([]string(nil), githubWebSeeds...)
-			for _, t := range []string{"github.com", "www.github.com"} {
+			for _, t := range []string{"github.com", "www.github.com", "gist.github.com"} {
 				addDomainToGroup(g, t)
 			}
 		default:

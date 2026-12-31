@@ -538,7 +538,7 @@ footer img {
     <div class="actions">
       <form class="inline grow" method="post" action="/settings/ss">
         <input type="hidden" name="action" value="set">
-        <input type="text" name="ss" placeholder="ss://method:pass@host:port" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input type="text" name="ss" placeholder="ss://BASE64@host:port#tag or ss://method:pass@host:port" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button class="primary" type="submit">Save</button>
       </form>
       {{if .HasSS}}

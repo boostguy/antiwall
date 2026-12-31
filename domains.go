@@ -335,21 +335,139 @@ func IsGitHubWebDomain(domain string) bool {
 	return d == "github.com" || d == "www.github.com"
 }
 
-// githubWebSeeds are official GitHub web frontend IPs (Asia-Pacific edges
-// first, then US/EU). Because DNS for github.com returns only one IP at a time
-// (which can be intermittently throttled or blackholed), seeding multiple
-// verified edges lets edgeway immediately fail over to a fast healthy edge.
+// IsGitHubDomain reports whether domain belongs to GitHub's core web, API,
+// asset, or user-content namespaces (github.com, githubusercontent.com,
+// githubassets.com) so it gets GitHub's SNI-split TLS group and fast hedging.
+func IsGitHubDomain(domain string) bool {
+	d := normalizeDomain(domain)
+	return domainMatches(d, "github.com") ||
+		domainMatches(d, "githubusercontent.com") ||
+		domainMatches(d, "githubassets.com")
+}
+
+// githubWebSeeds are official GitHub web frontend IPs ordered by measured APAC
+// latency from China (~70ms TCP / ~570-640ms full page load) before JP/IN/AU/US/EU
+// fallbacks. DNS returns only one IP at a time, which is frequently throttled or
+// suffers SYN loss, so seeding multiple APAC edges lets edgeway hedge instantly.
 var githubWebSeeds = []string{
-	"20.205.243.166", // Singapore (Southeast Asia)
-	"20.6.7.17",      // Asia
-	"20.247.166.64",  // Southeast Asia
-	"57.155.223.240", // Asia
-	"20.27.177.113",  // Japan East
-	"20.200.245.247", // Asia
-	"4.237.22.38",    // Australia East
+	"20.247.166.64",  // Southeast Asia (~74ms TCP)
+	"20.6.7.17",      // Asia (~73ms TCP)
+	"20.205.243.166", // Singapore (~76ms TCP)
+	"57.155.223.240", // Asia (~70ms TCP)
+	"20.27.177.113",  // Japan East (~118ms TCP)
+	"20.207.73.82",   // India (~118ms TCP)
+	"20.200.245.247", // Asia (~123ms TCP)
+	"4.237.22.38",    // Australia East (~172ms TCP)
+	"140.82.121.4",   // EU
 	"140.82.112.3",   // US East
 	"140.82.114.4",   // US West
-	"140.82.121.3",   // EU
+}
+
+// githubAPISeeds are verified official api.github.com edges (APAC first).
+var githubAPISeeds = []string{
+	"20.205.243.168", // Singapore
+	"20.200.245.245", // Asia
+	"20.207.73.85",   // India
+	"20.27.177.116",  // Japan East
+	"140.82.121.6",   // EU fallback
+	"140.82.112.6",   // US East fallback
+	"140.82.113.6",   // US East fallback
+}
+
+// githubCodeloadSeeds are verified official codeload.github.com edges (APAC first).
+var githubCodeloadSeeds = []string{
+	"20.205.243.165", // Singapore
+	"20.6.7.16",      // Asia
+	"57.155.223.241", // Asia
+	"20.27.177.114",  // Japan East
+	"20.207.73.88",   // India
+	"20.200.245.246", // Asia
+	"140.82.121.10",  // EU fallback
+}
+
+// githubAssetsSeeds are Fastly anycast edges for github.githubassets.com.
+// The .110.x PoP is ~34ms TCP (~97-137ms TLS) from China, 2.5-3.3x faster than
+// .108/.109/.111, so listing it first avoids getting stuck on slow DNS order.
+var githubAssetsSeeds = []string{
+	"185.199.110.154",
+	"185.199.110.215",
+	"185.199.108.215",
+	"185.199.109.215",
+	"185.199.111.215",
+}
+
+// githubUserContentSeeds are Fastly anycast edges for standard
+// *.githubusercontent.com hosts (raw, avatars, objects, release-assets, camo,
+// user-images). The .110.133 PoP is ~34ms TCP (~65ms TLS) from China.
+var githubUserContentSeeds = []string{
+	"185.199.110.133",
+	"185.199.109.133",
+	"185.199.111.133",
+	"185.199.108.133",
+}
+
+// githubAliveSeeds and githubCollectorSeeds provide multi-IP failover pools
+// for GitHub's US-hosted WebSocket/telemetry endpoints so single-IP SYN loss
+// does not stall page loads for 1.5-2.5s.
+var githubAliveSeeds = []string{
+	"140.82.113.26",
+	"140.82.114.25",
+	"140.82.112.25",
+	"140.82.114.26",
+	"140.82.112.26",
+}
+
+var githubCollectorSeeds = []string{
+	"140.82.114.22",
+	"140.82.113.22",
+	"140.82.112.22",
+	"140.82.114.21",
+	"140.82.112.21",
+}
+
+// githubFastlyUserContentHosts lists *.githubusercontent.com subdomains served
+// by Fastly's 185.199.108-111.133 pool (excluding Azure/US-hosted services like
+// copilot-proxy.githubusercontent.com and viewscreen.githubusercontent.com).
+var githubFastlyUserContentHosts = map[string]bool{
+	"raw.githubusercontent.com":                 true,
+	"avatars.githubusercontent.com":             true,
+	"avatars0.githubusercontent.com":            true,
+	"avatars1.githubusercontent.com":            true,
+	"avatars2.githubusercontent.com":            true,
+	"avatars3.githubusercontent.com":            true,
+	"objects.githubusercontent.com":             true,
+	"release-assets.githubusercontent.com":      true,
+	"camo.githubusercontent.com":                true,
+	"user-images.githubusercontent.com":         true,
+	"private-user-images.githubusercontent.com": true,
+	"repository-images.githubusercontent.com":   true,
+	"cloud.githubusercontent.com":               true,
+	"media.githubusercontent.com":               true,
+	"desktop.githubusercontent.com":             true,
+}
+
+// githubSeedsFor returns the verified fast APAC/Fastly IP seed list for a
+// known GitHub service host, or nil for unseeded subdomains (which use DNS).
+func githubSeedsFor(domain string) []string {
+	d := normalizeDomain(domain)
+	switch d {
+	case "github.com", "www.github.com", "gist.github.com":
+		return githubWebSeeds
+	case "api.github.com":
+		return githubAPISeeds
+	case "codeload.github.com":
+		return githubCodeloadSeeds
+	case "github.githubassets.com":
+		return githubAssetsSeeds
+	case "alive.github.com":
+		return githubAliveSeeds
+	case "collector.github.com":
+		return githubCollectorSeeds
+	}
+	if githubFastlyUserContentHosts[d] {
+		return githubUserContentSeeds
+	}
+	return nil
 }
 
 func isYouTubeDomain(domain string) bool {

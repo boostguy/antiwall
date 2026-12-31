@@ -434,6 +434,36 @@ func TestGitHubWebSeedsSkipBlockedEdge(t *testing.T) {
 			t.Fatalf("freshly blocked IP 57.155.223.240 must be excluded from candidates: %v", ips)
 		}
 	}
+
+	// Verify GitHub domains route to groupGitHub with SNI-split first (avoiding
+	// GFW RST on single-record 0x0304 for raw.githubusercontent.com) and resolve
+	// service-specific APAC/Fastly seed pools without matching copilot/viewscreen.
+	for _, host := range []string{
+		"github.com",
+		"api.github.com",
+		"codeload.github.com",
+		"raw.githubusercontent.com",
+		"github.githubassets.com",
+	} {
+		grp := domainGroupFor(host)
+		if grp.Name != groupGitHub.Name {
+			t.Fatalf("domainGroupFor(%q) = %q, want %q", host, grp.Name, groupGitHub.Name)
+		}
+		if len(grp.Strategies) == 0 || grp.Strategies[0] != TLSVer0304SNI {
+			t.Fatalf("groupGitHub first strategy = %v, want %s", grp.Strategies, TLSVer0304SNI)
+		}
+		if seeds := s.resolveBreakCandidates(host, 443, false); len(seeds) < 4 {
+			t.Fatalf("resolveBreakCandidates(%q) = %v, want >=4 curated seeds", host, seeds)
+		}
+	}
+	for _, nonFastly := range []string{
+		"copilot-proxy.githubusercontent.com",
+		"viewscreen.githubusercontent.com",
+	} {
+		if seeds := githubSeedsFor(nonFastly); len(seeds) != 0 {
+			t.Fatalf("githubSeedsFor(%q) = %v, want nil", nonFastly, seeds)
+		}
+	}
 }
 
 func TestRaceTLSHedgedIPFailoverAndPenalize(t *testing.T) {

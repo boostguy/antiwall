@@ -69,6 +69,15 @@ var (
 		TLSVer0304Sub, TLSVer0304Scatter, TLSVer0304, TLSVer0304SNI,
 		TLSSNIMicro, TLSSNIFrag3, TLSSNIPreExt, TLSSNIFrag,
 	}}
+	// GitHub web, API, assets, and raw.githubusercontent.com:
+	// Split inside SNI with 0x0304 outer version first. Single-record 0x0304
+	// triggers 100% GFW RST on raw.githubusercontent.com and intermittent SNI
+	// drops on github.com/collector.github.com, whereas SNI-split framing stays
+	// fast and reliable across both Azure (20.x/140.82.x) and Fastly (185.199.x).
+	groupGitHub = DomainGroup{"github-web", []TLSStrategy{
+		TLSVer0304SNI, TLSSNIFrag, TLSVer0304Sub, TLSSNIFrag3,
+		TLSSNIPreExt, TLSVer0304,
+	}}
 	// General foreign / default TLS hosts: try zero-overhead 0x0304 first, then
 	// SNI record fragmentation for servers that reject 0x0304 outer version.
 	groupForeign = DomainGroup{"foreign-frag", []TLSStrategy{
@@ -93,6 +102,8 @@ func domainGroupFor(host string) DomainGroup {
 	switch {
 	case IsXDomain(d):
 		return groupX
+	case IsGitHubDomain(d):
+		return groupGitHub
 	case IsGoogleVideoDomain(d):
 		return groupGoogleVideo
 	case isYouTubeDomain(d):
@@ -1130,10 +1141,7 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	}
 
 	// Tier 2 (RegionChina): break (direct CircumVolve TLS fragmentation strategies by domain group).
-	grp := groupForeign
-	if focus {
-		grp = domainGroupFor(target)
-	}
+	grp := domainGroupFor(target)
 	reqStart := time.Now()
 	ips := s.resolveBreakCandidates(target, port, focus)
 	var up net.Conn
@@ -1482,6 +1490,33 @@ func (s *SOCKSServer) resolveBreakCandidates(target string, port int, focus bool
 	now := time.Now()
 	var ips []string
 	blockedFresh := make(map[string]bool)
+
+	// Fast path for seeded GitHub services (github.com, api.github.com,
+	// codeload.github.com, github.githubassets.com, *.githubusercontent.com):
+	// avoid 200-940ms blocking cold DNS lookups by combining fresh cached
+	// reachable IPs (latency-sorted) with our curated APAC/Fastly seed pool.
+	// If all curated seeds are freshly blocked, fall through to live DNS.
+	if seeds := githubSeedsFor(target); len(seeds) > 0 {
+		if s.cfg.Resolver != nil {
+			if rec := s.cfg.Resolver.Cache().Record(target); rec != nil {
+				ips = rec.Reachable(s.cfg.CacheTTL, now)
+				for _, r := range rec.IPs {
+					if r.Status == IPBlocked && r.Fresh(blockedTTL, now) {
+						blockedFresh[r.IP] = true
+					}
+				}
+			}
+		}
+		for _, seed := range seeds {
+			if !blockedFresh[seed] {
+				ips = appendUnique(ips, seed)
+			}
+		}
+		if len(ips) > 0 {
+			return ips
+		}
+	}
+
 	if s.cfg.Resolver != nil {
 		if rec, err := s.cfg.Resolver.ResolveFast(target, blockedTTL); err == nil && rec != nil {
 			ips = rec.Candidates(s.cfg.CacheTTL, blockedTTL, now)
@@ -1494,8 +1529,8 @@ func (s *SOCKSServer) resolveBreakCandidates(target string, port int, focus bool
 	} else if len(s.cfg.DNSServers) > 0 {
 		ips = ResolveCandidates(target, s.cfg.DNSServers, s.cfg.DNSTimeout)
 	}
-	if IsGitHubWebDomain(target) {
-		for _, seed := range githubWebSeeds {
+	if seeds := githubSeedsFor(target); len(seeds) > 0 {
+		for _, seed := range seeds {
 			if !blockedFresh[seed] {
 				ips = appendUnique(ips, seed)
 			}
@@ -1644,6 +1679,12 @@ func (s *SOCKSServer) raceTLSInternal(host string, ips []string, port int, recor
 	maxIPs := 2
 	if len(strats) == 1 {
 		maxIPs = 3
+	}
+	// GitHub's APAC Azure edges (20.x/57.x) have intermittent SYN drops and
+	// Fastly's 4 anycast PoPs (185.199.108-111.x) have a ~3x RTT gap across
+	// peers; racing 4 IPs lets the fastest healthy edge win on the first try.
+	if group == groupGitHub.Name {
+		maxIPs = 4
 	}
 	if len(waveIPs) > maxIPs {
 		waveIPs = waveIPs[:maxIPs]
@@ -1805,9 +1846,13 @@ func (s *SOCKSServer) raceTLSWave(host string, ips []string, port int, records [
 
 	if len(validStrats) == 1 && len(validIPs) > 1 {
 		// Happy-Eyeballs IP hedging: dial the fastest cached IP immediately so
-		// healthy connections open only 1 socket, and hedge backup IPs every
-		// 250ms (or immediately on failure) if the primary stalls or drops SYN.
-		const ipHedgeDelay = 250 * time.Millisecond
+		// healthy connections open only 1 socket, and hedge backup IPs if the
+		// primary stalls or drops a SYN. GitHub APAC/Fastly edges connect in
+		// ~65-135ms, so a tighter 150ms hedge recovers faster from Azure SYN loss.
+		ipHedgeDelay := 250 * time.Millisecond
+		if group == groupGitHub.Name {
+			ipHedgeDelay = 150 * time.Millisecond
+		}
 		launchOne(0, 0)
 		inFlight = 1
 		nextIP := 1

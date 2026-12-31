@@ -38,8 +38,8 @@ Download prebuilt Android `.apk` and Windows `.exe` binaries from **[GitHub Rele
 # Direct breakthrough mode (no server required)
 ./edgeway
 
-# With Shadowsocks fallback
-./edgeway -ss "ss://method:password@host:port"
+# With Shadowsocks fallback (SIP002 base64 app export or plaintext)
+./edgeway -ss "ss://BASE64@host:port#tag"
 ```
 
 Open `http://127.0.0.1:1080/` (or **Stats & Web UI** on Android) to view stats/logs, save or empty your **SS Link**, toggle **Start/Stop Shadowsocks**, add **Forced fallback** domains, or click **Update Edge IPs**.

@@ -25,19 +25,55 @@ import (
 
 func TestParseShadowsocksURI(t *testing.T) {
 	sip002User := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:s3cr3t:pass"))
+	// Standard Shadowsocks app export shape: SIP002 StdEncoding base64(chacha20-ietf-poly1305:hex)@ip:443#tag
+	dummyHexPass := "0123456789abcdef0123456789abcdef01234567"
+	sip002AppExport := base64.StdEncoding.EncodeToString([]byte("chacha20-ietf-poly1305:" + dummyHexPass))
+	// Padded base64 containing '=' and URL-escaped '%3D'
+	sip002Padded := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:dummy-pad-1"))
+	sip002Escaped := strings.ReplaceAll(sip002Padded, "=", "%3D")
+	// Partial/broken '=' padding (1 '=' instead of 2) and line-wrapped base64
+	sip002BrokenPad := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:z9q2")), "=") + "="
 	legacyFull := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:my-pass@198.51.100.7:8388"))
+	legacyEscaped := strings.ReplaceAll(base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:p1@198.51.100.8:8388")), "=", "%3D")
+	// Unpadded StdEncoding payload whose last base64 character is legitimately '/'.
+	legacyEndsSlash := base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:p1@198.51.100.9:443/?"))
+	if !strings.HasSuffix(legacyEndsSlash, "/") {
+		t.Fatalf("expected legacyEndsSlash to end with '/': %q", legacyEndsSlash)
+	}
 
 	cases := []struct {
 		raw      string
 		wantAddr string
 		wantPass string
 		wantStr  string
+		secret   string // optional raw token that must never appear in String()
 	}{
 		{
 			raw:      "ss://" + sip002User + "@ss.example.com:8388#hk-node",
 			wantAddr: "ss.example.com:8388",
 			wantPass: "s3cr3t:pass",
 			wantStr:  "ss://aes-128-gcm@ss.example.com:8388",
+			secret:   sip002User,
+		},
+		{
+			raw:      "ss://" + sip002AppExport + "@203.0.113.42:443#ss.example",
+			wantAddr: "203.0.113.42:443",
+			wantPass: dummyHexPass,
+			wantStr:  "ss://chacha20-ietf-poly1305@203.0.113.42:443",
+			secret:   sip002AppExport,
+		},
+		{
+			raw:      "ss://" + sip002Escaped + "@203.0.113.43:443/#node%20one",
+			wantAddr: "203.0.113.43:443",
+			wantPass: "dummy-pad-1",
+			wantStr:  "ss://aes-256-gcm@203.0.113.43:443",
+			secret:   sip002Padded,
+		},
+		{
+			raw:      "  SS://" + sip002BrokenPad[:8] + "\n" + sip002BrokenPad[8:] + "@203.0.113.44:8388/?plugin=none#wrapped  ",
+			wantAddr: "203.0.113.44:8388",
+			wantPass: "z9q2",
+			wantStr:  "ss://aes-128-gcm@203.0.113.44:8388",
 		},
 		{
 			raw:      "ss://chacha20-ietf-poly1305:plainpass@[2001:db8::1]:443?plugin=none#v6",
@@ -50,6 +86,19 @@ func TestParseShadowsocksURI(t *testing.T) {
 			wantAddr: "198.51.100.7:8388",
 			wantPass: "my-pass",
 			wantStr:  "ss://aes-256-gcm@198.51.100.7:8388",
+			secret:   legacyFull,
+		},
+		{
+			raw:      "ss://" + legacyEscaped + "/?plugin=none#legacy-escaped",
+			wantAddr: "198.51.100.8:8388",
+			wantPass: "p1",
+			wantStr:  "ss://aes-128-gcm@198.51.100.8:8388",
+		},
+		{
+			raw:      "ss://" + legacyEndsSlash + "#legacy-slash",
+			wantAddr: "198.51.100.9:443",
+			wantPass: "p1",
+			wantStr:  "ss://aes-128-gcm@198.51.100.9:443",
 		},
 	}
 
@@ -70,10 +119,14 @@ func TestParseShadowsocksURI(t *testing.T) {
 		if strings.Contains(p.String(), tc.wantPass) {
 			t.Fatalf("%q: String() leaked password: %q", tc.raw, p.String())
 		}
+		if tc.secret != "" && strings.Contains(p.String(), tc.secret) {
+			t.Fatalf("%q: String() leaked base64 secret: %q", tc.raw, p.String())
+		}
 	}
 
 	for _, bad := range []string{
 		"ss://",
+		"ss://   @127.0.0.1:8388",
 		"ss://DUMMY:pass@127.0.0.1:8388",
 		"ss://rc4-md5:pass@127.0.0.1:8388",
 		"ss://chacha20-ietf-poly1305:@127.0.0.1:8388",

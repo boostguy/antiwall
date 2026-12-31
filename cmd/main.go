@@ -26,7 +26,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print edgeway version and exit")
 	regionFlag := flag.String("region", "china", "user region: china (break DPI for foreign sites) or overseas (accelerate China sites from abroad)")
 	policyFlag := flag.String("policy", "work", "routing policy: 1|work (3-tier + forced-fallback domains) or 2|none (3-tier without forced-fallback domains)")
-	ssFlag := flag.String("ss", "", "fallback proxy link: ss://method:pass@host:port (AEAD) or socks5://host:port (empty disables fallback)")
+	ssFlag := flag.String("ss", "", "fallback proxy link: ss://BASE64@host:port#tag, ss://method:pass@host:port (AEAD), or socks5://host:port (empty disables fallback)")
 	updateFlag := flag.Bool("update", true, "update OS system HTTP and HTTPS proxy (macOS Wi-Fi / Windows Internet Settings) to -addr on startup and disable on exit")
 	trayFlag := flag.Bool("tray", defaultTrayEnabled, "show system tray / menu bar icon with Open Setting / Log / Quit menu (Windows & macOS)")
 	logLines := flag.Int("log", edgeway.DefaultMaxLogLines, "maximum number of log lines retained in memory (viewable at /logs; 0 disables buffering)")

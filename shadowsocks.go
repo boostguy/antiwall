@@ -44,7 +44,6 @@ func parseShadowsocksURI(raw string) (*shadowsocksConfig, error) {
 	if i := strings.IndexByte(body, '?'); i >= 0 {
 		body = body[:i]
 	}
-	body = strings.TrimSuffix(body, "/")
 	if body == "" {
 		return nil, fmt.Errorf("shadowsocks URI: empty body")
 	}
@@ -53,7 +52,7 @@ func parseShadowsocksURI(raw string) (*shadowsocksConfig, error) {
 	if at := strings.LastIndexByte(body, '@'); at >= 0 {
 		// SIP002: userinfo@host:port (userinfo may be base64 or plain method:password).
 		rawUser := body[:at]
-		hostPort = body[at+1:]
+		hostPort = strings.TrimSuffix(body[at+1:], "/")
 		if unesc, err := url.PathUnescape(rawUser); err == nil {
 			rawUser = unesc
 		}
@@ -68,7 +67,16 @@ func parseShadowsocksURI(raw string) (*shadowsocksConfig, error) {
 		}
 	} else {
 		// Legacy: ss://BASE64(method:password@host:port)
-		dec, err := decodeBase64Flexible(body)
+		rawPayload := body
+		if unesc, err := url.PathUnescape(rawPayload); err == nil {
+			rawPayload = unesc
+		}
+		// Decode before trimming any trailing '/' because unpadded standard base64
+		// can legitimately end with '/'; only strip a trailing path slash on retry.
+		dec, err := decodeBase64Flexible(rawPayload)
+		if err != nil && strings.HasSuffix(rawPayload, "/") {
+			dec, err = decodeBase64Flexible(strings.TrimSuffix(rawPayload, "/"))
+		}
 		if err != nil {
 			return nil, fmt.Errorf("shadowsocks URI: invalid base64 payload: %w", err)
 		}
@@ -79,6 +87,13 @@ func parseShadowsocksURI(raw string) (*shadowsocksConfig, error) {
 		}
 		userInfo = full[:at]
 		hostPort = full[at+1:]
+		if i := strings.IndexByte(hostPort, '#'); i >= 0 {
+			hostPort = hostPort[:i]
+		}
+		if i := strings.IndexByte(hostPort, '?'); i >= 0 {
+			hostPort = hostPort[:i]
+		}
+		hostPort = strings.TrimSuffix(hostPort, "/")
 	}
 
 	method, password, ok := strings.Cut(userInfo, ":")
@@ -113,15 +128,37 @@ func parseShadowsocksURI(raw string) (*shadowsocksConfig, error) {
 }
 
 func decodeBase64Flexible(s string) ([]byte, error) {
-	s = strings.TrimSpace(s)
+	// Strip ASCII whitespace/line wraps that clipboard or QR exports may insert.
+	compact := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		default:
+			return r
+		}
+	}, s)
+	if compact == "" {
+		return nil, errors.New("empty base64")
+	}
 	for _, enc := range []*base64.Encoding{
 		base64.StdEncoding,
 		base64.RawStdEncoding,
 		base64.URLEncoding,
 		base64.RawURLEncoding,
 	} {
-		if b, err := enc.DecodeString(s); err == nil {
+		if b, err := enc.DecodeString(compact); err == nil {
 			return b, nil
+		}
+	}
+	// Tolerate truncated/extra trailing '=' padding from non-strict exporters.
+	if unpadded := strings.TrimRight(compact, "="); unpadded != compact && unpadded != "" {
+		for _, enc := range []*base64.Encoding{
+			base64.RawStdEncoding,
+			base64.RawURLEncoding,
+		} {
+			if b, err := enc.DecodeString(unpadded); err == nil {
+				return b, nil
+			}
 		}
 	}
 	return nil, errors.New("malformed base64")

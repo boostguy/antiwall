@@ -259,7 +259,7 @@ public class MainActivity extends Activity {
         LinearLayout ssInputRow = new LinearLayout(this);
         ssInputRow.setOrientation(LinearLayout.HORIZONTAL);
         ssInput = new EditText(this);
-        ssInput.setHint("ss://method:pass@host:port");
+        ssInput.setHint("ss://BASE64@host:port#tag or ss://method:pass@host:port");
         ssInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         ssInput.setSingleLine(true);
         ssInputRow.addView(ssInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
