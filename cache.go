@@ -142,9 +142,16 @@ type IPCache struct {
 	Version int                      `json:"version"`
 	Domains map[string]*DomainRecord `json:"domains"`
 
-	path   string
-	onSave func() error
-	mu     sync.Mutex
+	path    string
+	onSave  func() error
+	onDirty func()
+	mu      sync.Mutex
+}
+
+func (c *IPCache) markDirty() {
+	if c != nil && c.onDirty != nil {
+		c.onDirty()
+	}
 }
 
 func newIPCache(path string) *IPCache {
@@ -247,8 +254,12 @@ func (c *IPCache) Clear() error {
 		return nil
 	}
 	c.mu.Lock()
+	had := len(c.Domains) > 0
 	c.Domains = make(map[string]*DomainRecord)
 	c.mu.Unlock()
+	if had {
+		c.markDirty()
+	}
 	return c.Save()
 }
 
@@ -281,6 +292,7 @@ func (c *IPCache) SetResolved(domain string, ips []string, now time.Time) {
 	}
 	rec.IPs = next
 	rec.ResolvedAt = now
+	c.markDirty()
 }
 
 // Mark records the reachability result for one IP.
@@ -311,6 +323,7 @@ func (c *IPCache) Mark(domain, ip string, status IPStatus, latency time.Duration
 			r.LatencyMs = 0
 			r.Failures++
 		}
+		c.markDirty()
 		return
 	}
 	r := IPRecord{IP: ip, Status: status, CheckedAt: now, Error: errMsg}
@@ -324,6 +337,7 @@ func (c *IPCache) Mark(domain, ip string, status IPStatus, latency time.Duration
 		r.Failures = 1
 	}
 	rec.IPs = append(rec.IPs, r)
+	c.markDirty()
 }
 
 // PenalizeLatency raises the recorded latency of a currently reachable IP to
@@ -350,6 +364,7 @@ func (c *IPCache) PenalizeLatency(domain, ip string, minLatency time.Duration) {
 		}
 		if rec.IPs[i].Status == IPReachable && rec.IPs[i].LatencyMs < ms {
 			rec.IPs[i].LatencyMs = ms
+			c.markDirty()
 		}
 		return
 	}

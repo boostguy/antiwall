@@ -672,3 +672,62 @@ func TestWebHidesCurlTestWhenConfigured(t *testing.T) {
 		t.Fatalf("HideCurlTest=false should render curl test form and hint on desktop")
 	}
 }
+
+func TestWebHeaderVersionMetaTooltipsAndSortableTables(t *testing.T) {
+	st := newStats("")
+	st.Record("github.com", "github-web", "tls0304-sni", "140.82.112.4", true, 12*time.Millisecond, "")
+	st.RecordVisitMode(ModeBreak, "github.com", "github-web", "direct", "140.82.112.4", true, 25*time.Millisecond, "")
+	st.RecordTraffic(ModeBreak, "github.com", "github-web", "direct", "140.82.112.4", 1024, 4096)
+
+	w := NewWebServer(WebConfig{
+		Version: "1.2.5",
+		Stats:   st,
+		Logs:    NewMemLog(10, nil),
+	})
+
+	rec := httptest.NewRecorder()
+	w.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"<title>edgeway v1.2.5</title>",
+		`<h1>edgeway <span class="ver">v1.2.5</span></h1>`,
+		"<span>Started: ",
+		"<span>Render time: ",
+		`<h2>Strategies <span class="hint">TLS framing · click headers to sort</span></h2>`,
+		`<h2>Groups <span class="hint">domain groups · click headers to sort</span></h2>`,
+		`<th data-sort="text">Strategy</th>`,
+		`<th data-sort="text">Group</th>`,
+		`class="tip"`,
+		`title="GitHub web, API, git, and raw/assets traffic`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET / missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Updated:") || strings.Contains(body, "Rendered:") {
+		t.Errorf("GET / should no longer render old Updated:/Rendered: labels")
+	}
+
+	recLogs := httptest.NewRecorder()
+	w.Handler().ServeHTTP(recLogs, httptest.NewRequest(http.MethodGet, "/logs", nil))
+	if recLogs.Code != http.StatusOK {
+		t.Fatalf("GET /logs status = %d", recLogs.Code)
+	}
+	logsBody := recLogs.Body.String()
+	for _, want := range []string{
+		"<title>edgeway logs v1.2.5</title>",
+		`<h1>edgeway logs <span class="ver">v1.2.5</span></h1>`,
+		"<span>Started: ",
+		"<span>Render time: ",
+	} {
+		if !strings.Contains(logsBody, want) {
+			t.Errorf("GET /logs missing %q", want)
+		}
+	}
+	if strings.Contains(logsBody, "Rendered:") {
+		t.Errorf("GET /logs should no longer render old Rendered: label")
+	}
+}

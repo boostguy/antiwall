@@ -103,6 +103,7 @@ func main() {
 	}
 
 	webSrv := edgeway.NewWebServer(edgeway.WebConfig{
+		Version:    version,
 		State:      state,
 		Resolver:   rc,
 		Stats:      state.Stats(),

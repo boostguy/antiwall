@@ -279,3 +279,117 @@ func TestStatsV3ToV4Migration(t *testing.T) {
 		t.Fatalf("reloaded v4 snapshot = %+v", snap2)
 	}
 }
+
+func TestStateStoreDirtyFlagSkipsRedundantWrites(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	st, err := OpenState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean brand-new store: Save() must not touch disk.
+	if st.IsDirty() {
+		t.Fatalf("new empty StateStore should not be dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("Save() on clean empty store should skip write, got err=%v", err)
+	}
+
+	// Setting identical empty settings stays clean.
+	st.SetSettings(AppSettings{})
+	if st.IsDirty() {
+		t.Fatalf("SetSettings with unchanged value should not mark dirty")
+	}
+
+	// Changing settings marks dirty and flushes on Save().
+	cfg := AppSettings{Region: "overseas"}
+	st.SetSettings(cfg)
+	if !st.IsDirty() {
+		t.Fatalf("SetSettings with new value must mark dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if st.IsDirty() {
+		t.Fatalf("Save() must clear dirty flag")
+	}
+	info1, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-applying identical settings or calling Save() again must skip disk I/O.
+	time.Sleep(15 * time.Millisecond)
+	st.SetSettings(cfg)
+	if st.IsDirty() {
+		t.Fatalf("identical SetSettings must not mark dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	info2, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info1.ModTime().Equal(info2.ModTime()) || !os.SameFile(info1, info2) {
+		t.Fatalf("clean Save() unexpectedly rewrote state.json")
+	}
+
+	// Cache and Stats mutations must mark dirty and clear after Save().
+	now := time.Now()
+	st.Cache().SetResolved("example.cn", []string{"1.2.3.4"}, now)
+	if !st.IsDirty() {
+		t.Fatalf("Cache.SetResolved must mark StateStore dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Cache().Mark("example.cn", "1.2.3.4", IPReachable, 10*time.Millisecond, "", now)
+	if !st.IsDirty() {
+		t.Fatalf("Cache.Mark must mark StateStore dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Cache().PenalizeLatency("example.cn", "1.2.3.4", 5*time.Millisecond)
+	if st.IsDirty() {
+		t.Fatalf("no-op Cache.PenalizeLatency must not mark dirty")
+	}
+	st.Cache().PenalizeLatency("example.cn", "1.2.3.4", 500*time.Millisecond)
+	if !st.IsDirty() {
+		t.Fatalf("Cache.PenalizeLatency raising latency must mark dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	st.Stats().Record("example.cn", "china-edge", "", "1.2.3.4", true, 10*time.Millisecond, "")
+	if !st.IsDirty() {
+		t.Fatalf("Stats.Record must mark StateStore dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	st.Stats().RecordTraffic(ModeBreak, "example.cn", "china-edge", "direct", "1.2.3.4", 100, 200)
+	if !st.IsDirty() {
+		t.Fatalf("Stats.RecordTraffic must mark StateStore dirty")
+	}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if st.IsDirty() {
+		t.Fatalf("StateStore should be clean after final Save()")
+	}
+
+	// Reloaded store must start clean and skip Save().
+	reloaded, err := OpenState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.IsDirty() {
+		t.Fatalf("reloaded StateStore must start clean")
+	}
+}

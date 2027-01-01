@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1117">
-<title>edgeway logs</title>
+<title>edgeway logs{{if .Version}} {{.Version}}{{end}}</title>
 <style>
 :root {
   --bg: #0d1117;
@@ -51,6 +51,13 @@ h1 {
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+h1 .ver {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 .meta {
   display: flex;
@@ -143,11 +150,12 @@ pre.log-box {
 <div class="container">
 <header>
   <div>
-    <h1>edgeway logs</h1>
+    <h1>edgeway logs{{if .Version}} <span class="ver">{{.Version}}</span>{{end}}</h1>
     <div class="meta">
       <span>Proxy: <code>{{.SOCKSAddr}}</code></span>
       <span>Buffered: {{.Count}} / {{.MaxLines}} lines</span>
-      <span>Rendered: {{ts .Now}}</span>
+      <span>Started: {{ts .StartedAt}}</span>
+      <span>Render time: {{elapsed .RenderStart}}</span>
     </div>
   </div>
   <div class="toolbar">

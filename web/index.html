@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1117">
-<title>edgeway</title>
+<title>edgeway{{if .Version}} {{.Version}}{{end}}</title>
 <style>
 :root {
   --bg: #0d1117;
@@ -61,6 +61,34 @@ h1 {
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+h1 .ver {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-left: 4px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+}
+.tip:hover, .tip:focus {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
 }
 .meta {
   display: flex;
@@ -477,10 +505,10 @@ footer img {
 <div class="container">
 <header>
   <div>
-    <h1>edgeway</h1>
+    <h1>edgeway{{if .Version}} <span class="ver">{{.Version}}</span>{{end}}</h1>
     <div class="meta">
-      <span>Updated: {{ts .Stats.UpdatedAt}}</span>
-      <span>Rendered: {{ts .Now}}</span>
+      <span>Started: {{ts .StartedAt}}</span>
+      <span>Render time: {{elapsed .RenderStart}}</span>
     </div>
   </div>
   <nav class="nav">
@@ -666,15 +694,15 @@ footer img {
 </div>
 
 {{if .Stats.Strategies}}
-<h2>Strategies <span class="hint">TLS framing</span></h2>
+<h2>Strategies <span class="hint">TLS framing · click headers to sort</span></h2>
 <div class="table-wrap">
-<table class="data-table">
+<table class="data-table sortable">
 <thead>
-<tr><th>Strategy</th><th>Attempt OK</th><th>Attempt Fail</th><th>Total Attempts</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th data-sort="text">Strategy</th><th data-sort="num">Attempt OK</th><th data-sort="num">Attempt Fail</th><th data-sort="num">Total Attempts</th><th data-sort="num">Avg Latency</th><th>Last Error</th></tr>
 </thead>
 <tbody>
 {{range .Stats.Strategies}}
-<tr><td>{{.Name}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{.Attempts}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+<tr><td data-v="{{.Name}}">{{.Name}}</td><td data-v="{{.Successes}}">{{.Successes}}</td><td data-v="{{.Failures}}">{{.Failures}}</td><td data-v="{{.Attempts}}">{{.Attempts}}</td><td data-v="{{printf "%.2f" .AvgLatencyMs}}">{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
 {{end}}
 </tbody>
 </table>
@@ -697,15 +725,15 @@ footer img {
 </div>
 {{end}}
 
-<h2>Groups <span class="hint">domain groups</span></h2>
+<h2>Groups <span class="hint">domain groups · click headers to sort</span></h2>
 <div class="table-wrap">
-<table class="data-table">
+<table class="data-table sortable">
 <thead>
-<tr><th>Group</th><th>Succeed</th><th>Fail</th><th>Total</th><th>Attempt OK</th><th>Attempt Fail</th><th>Req Bytes</th><th>Resp Bytes</th><th>Avg Latency</th><th>Last Error</th></tr>
+<tr><th data-sort="text">Group</th><th data-sort="num">Succeed</th><th data-sort="num">Fail</th><th data-sort="num">Total</th><th data-sort="num">Attempt OK</th><th data-sort="num">Attempt Fail</th><th data-sort="num">Req Bytes</th><th data-sort="num">Resp Bytes</th><th data-sort="num">Avg Latency</th><th>Last Error</th></tr>
 </thead>
 <tbody>
 {{range .Stats.Groups}}
-<tr><td>{{.Name}}</td><td>{{.VisitOK}}</td><td>{{.VisitFailures}}</td><td>{{.Visits}}</td><td>{{.Successes}}</td><td>{{.Failures}}</td><td>{{bytesFmt .ReqBytes}}</td><td>{{bytesFmt .RespBytes}}</td><td>{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
+<tr><td data-v="{{.Name}}">{{.Name}}{{with groupDesc .Name}} <span class="tip" tabindex="0" role="note" aria-label="{{.}}" title="{{.}}">?</span>{{end}}</td><td data-v="{{.VisitOK}}">{{.VisitOK}}</td><td data-v="{{.VisitFailures}}">{{.VisitFailures}}</td><td data-v="{{.Visits}}">{{.Visits}}</td><td data-v="{{.Successes}}">{{.Successes}}</td><td data-v="{{.Failures}}">{{.Failures}}</td><td data-v="{{.ReqBytes}}">{{bytesFmt .ReqBytes}}</td><td data-v="{{.RespBytes}}">{{bytesFmt .RespBytes}}</td><td data-v="{{printf "%.2f" .AvgLatencyMs}}">{{avglat .AvgLatencyMs}}</td><td class="wrap">{{.LastError}}</td></tr>
 {{else}}
 <tr><td class="empty" colspan="10">No data</td></tr>
 {{end}}
@@ -775,8 +803,8 @@ footer img {
     if (rows.length <= 1) return;
     rows.sort(function (a, b) {
       var ca = a.cells[colIdx], cb = b.cells[colIdx];
-      var va = ca ? (ca.getAttribute('data-v') || ca.textContent.trim()) : '';
-      var vb = cb ? (cb.getAttribute('data-v') || cb.textContent.trim()) : '';
+      var va = ca ? (ca.hasAttribute('data-v') ? ca.getAttribute('data-v') : ca.textContent.trim()) : '';
+      var vb = cb ? (cb.hasAttribute('data-v') ? cb.getAttribute('data-v') : cb.textContent.trim()) : '';
       var cmp;
       if (kind === 'num') {
         var na = parseFloat(va) || 0;

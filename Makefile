@@ -107,7 +107,7 @@ $(AAR): $(GO_APP_SRCS)
 	@mkdir -p $(dir $(AAR))
 	@PATH="$(APK_PATH)" ANDROID_HOME="$(ANDROID_SDK)" ANDROID_SDK_ROOT="$(ANDROID_SDK)" \
 		gomobile bind -target=$(ANDROID_TARGETS) -androidapi $(MIN_SDK) -trimpath \
-		-ldflags="-s -w -checklinkname=0" \
+		-ldflags="-s -w -checklinkname=0 -X github.com/boostguy/edgeway.Version=$(VER_CLEAN)" \
 		-o $(AAR) ./mobile
 
 $(APP_OUT)/classes.jar: $(AAR)
@@ -179,7 +179,7 @@ $(IOS_XCFRAMEWORK): $(GO_APP_SRCS)
 		CGO_CFLAGS="-fmodules-cache-path=/tmp/clang-module-cache" \
 		PATH="$(GOPATH_BIN):$(PATH)" \
 		gomobile bind -target=$(IOS_TARGETS) -iosversion=$(IOS_MIN_VER) -trimpath \
-		-ldflags="-s -w -checklinkname=0" \
+		-ldflags="-s -w -checklinkname=0 -X github.com/boostguy/edgeway.Version=$(VER_CLEAN)" \
 		-o $(IOS_XCFRAMEWORK) ./mobile
 
 xcframework: $(IOS_XCFRAMEWORK)

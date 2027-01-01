@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,6 +58,27 @@ func (a AppSettings) isZero() bool {
 	return a.Region == "" && a.Policy == "" && a.SS == "" && a.SSEnabled == nil && a.Addr == "" && len(a.ForcedFallback) == 0
 }
 
+func settingsEqual(a, b AppSettings) bool {
+	if a.Region != b.Region || a.Policy != b.Policy || a.SS != b.SS || a.Addr != b.Addr {
+		return false
+	}
+	if (a.SSEnabled == nil) != (b.SSEnabled == nil) {
+		return false
+	}
+	if a.SSEnabled != nil && *a.SSEnabled != *b.SSEnabled {
+		return false
+	}
+	if len(a.ForcedFallback) != len(b.ForcedFallback) {
+		return false
+	}
+	for i := range a.ForcedFallback {
+		if a.ForcedFallback[i] != b.ForcedFallback[i] {
+			return false
+		}
+	}
+	return true
+}
+
 type stateFile struct {
 	Version   int          `json:"version"`
 	UpdatedAt time.Time    `json:"updated_at,omitempty"`
@@ -70,10 +92,30 @@ type stateFile struct {
 type StateStore struct {
 	path       string
 	saveMu     sync.Mutex
+	gen        atomic.Uint64 // incremented on every state mutation
+	savedGen   atomic.Uint64 // generation last persisted successfully
 	settingsMu sync.RWMutex
 	settings   AppSettings
 	cache      *IPCache
 	stats      *Stats
+}
+
+// markDirty advances the mutation generation counter so the next Save writes
+// to disk. Using a counter (instead of a bare bool) keeps concurrent mutations
+// arriving mid-write from being lost when Save finishes.
+func (s *StateStore) markDirty() {
+	if s == nil {
+		return
+	}
+	s.gen.Add(1)
+}
+
+// IsDirty reports whether in-memory state has unsaved changes.
+func (s *StateStore) IsDirty() bool {
+	if s == nil {
+		return false
+	}
+	return s.gen.Load() != s.savedGen.Load()
 }
 
 // OpenState loads a unified state file at path, returning a fresh empty store
@@ -85,7 +127,9 @@ func OpenState(path string) (*StateStore, error) {
 		stats: newStats(""),
 	}
 	st.cache.onSave = st.Save
+	st.cache.onDirty = st.markDirty
 	st.stats.onSave = st.Save
+	st.stats.onDirty = st.markDirty
 
 	if path == "" {
 		return st, nil
@@ -156,12 +200,19 @@ func (s *StateStore) SetSettings(cfg AppSettings) {
 		return
 	}
 	s.settingsMu.Lock()
-	s.settings = cfg.clone()
+	changed := !settingsEqual(s.settings, cfg)
+	if changed {
+		s.settings = cfg.clone()
+	}
 	s.settingsMu.Unlock()
+	if changed {
+		s.markDirty()
+	}
 }
 
 // Save atomically writes settings, the IP cache, and statistics to the unified
-// state file with owner-only (0600) permissions.
+// state file with owner-only (0600) permissions. If nothing has changed since
+// OpenState or the last successful Save, it returns immediately with zero I/O.
 func (s *StateStore) Save() error {
 	if s == nil {
 		return nil
@@ -171,6 +222,11 @@ func (s *StateStore) Save() error {
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+
+	curGen := s.gen.Load()
+	if curGen == s.savedGen.Load() {
+		return nil
+	}
 
 	var settingsPtr *AppSettings
 	cur := s.Settings()
@@ -188,7 +244,11 @@ func (s *StateStore) Save() error {
 	if err != nil {
 		return err
 	}
-	return atomicWritePrivateFile(s.path, append(b, '\n'))
+	if err := atomicWritePrivateFile(s.path, append(b, '\n')); err != nil {
+		return err
+	}
+	s.savedGen.Store(curGen)
+	return nil
 }
 
 // atomicWritePrivateFile writes data to a unique temp file in the destination

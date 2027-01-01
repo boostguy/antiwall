@@ -18,36 +18,54 @@ import (
 //go:embed web/index.html web/logs.html
 var webTemplatesFS embed.FS
 
+// Version is an optional build-time version label (e.g. injected via
+// -ldflags "-X github.com/boostguy/edgeway.Version=1.2.5" for mobile builds).
+var Version = ""
+
 // WebConfig configures the local stats, settings, curl test, and memory logs UI.
 type WebConfig struct {
-	Addr       string
-	Proxy      *SOCKSServer
-	State      *StateStore
-	Resolver   *ResolverCache
-	Stats      *Stats
-	Logs       *MemLog
-	Region     Region
-	PolicyMode PolicyMode
-	Upstream   string
+	Addr            string
+	Version         string
+	Proxy           *SOCKSServer
+	State           *StateStore
+	Resolver        *ResolverCache
+	Stats           *Stats
+	Logs            *MemLog
+	Region          Region
+	PolicyMode      PolicyMode
+	Upstream        string
 	StateFile       string
 	AutoUpdate      bool
 	HideSystemProxy bool
 	HideCurlTest    bool
 	CacheTTL        time.Duration
-	DNSServers []string
-	SOCKSHost  string
-	SOCKSPort  int
+	DNSServers      []string
+	SOCKSHost       string
+	SOCKSPort       int
 }
 
 // WebServer serves the plain HTML stats/settings/test page at / (and /stats)
 // and in-memory logs at /logs.
 type WebServer struct {
-	cfg     WebConfig
-	proxyMu sync.RWMutex
-	proxy   *SOCKSServer
-	mux     *http.ServeMux
-	srv     *http.Server
-	ln      net.Listener
+	cfg       WebConfig
+	startedAt time.Time
+	version   string
+	proxyMu   sync.RWMutex
+	proxy     *SOCKSServer
+	mux       *http.ServeMux
+	srv       *http.Server
+	ln        net.Listener
+}
+
+func formatVersionLabel(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "v") || strings.HasPrefix(raw, "V") {
+		return "v" + raw[1:]
+	}
+	return "v" + raw
 }
 
 func NewWebServer(cfg WebConfig) *WebServer {
@@ -60,7 +78,11 @@ func NewWebServer(cfg WebConfig) *WebServer {
 	if cfg.SOCKSHost == "" {
 		cfg.SOCKSHost = "127.0.0.1"
 	}
-	w := &WebServer{cfg: cfg, proxy: cfg.Proxy}
+	ver := formatVersionLabel(cfg.Version)
+	if ver == "" {
+		ver = formatVersionLabel(Version)
+	}
+	w := &WebServer{cfg: cfg, startedAt: time.Now(), version: ver, proxy: cfg.Proxy}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", w.statsPlain)
 	mux.HandleFunc("/stats", w.statsPlain)
@@ -141,6 +163,7 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	renderStart := time.Now()
 	msg := r.URL.Query().Get("msg")
 	errMsg := r.URL.Query().Get("error")
 	if errMsg == "" {
@@ -211,7 +234,9 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 	encDNS := DefaultEncryptedDNSStats()
 
 	data := struct {
-		Now             time.Time
+		Version         string
+		StartedAt       time.Time
+		RenderStart     time.Time
 		SOCKSAddr       string
 		ListenAddr      string
 		LocalOption     string
@@ -241,7 +266,9 @@ func (w *WebServer) statsPlain(rw http.ResponseWriter, r *http.Request) {
 		WifiErr         string
 		Stats           StatsSnapshot
 	}{
-		Now:             time.Now(),
+		Version:         w.version,
+		StartedAt:       w.startedAt,
+		RenderStart:     renderStart,
 		SOCKSAddr:       localSOCKSAddr,
 		ListenAddr:      listenAddr,
 		LocalOption:     net.JoinHostPort("127.0.0.1", fmt.Sprint(listenPort)),
@@ -477,6 +504,7 @@ func (w *WebServer) logsPlain(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	renderStart := time.Now()
 	var lines []string
 	maxLines := 0
 	if w.cfg.Logs != nil {
@@ -484,17 +512,21 @@ func (w *WebServer) logsPlain(rw http.ResponseWriter, r *http.Request) {
 		maxLines = w.cfg.Logs.MaxLines()
 	}
 	data := struct {
-		Now       time.Time
-		SOCKSAddr string
-		MaxLines  int
-		Count     int
-		Lines     []string
+		Version     string
+		StartedAt   time.Time
+		RenderStart time.Time
+		SOCKSAddr   string
+		MaxLines    int
+		Count       int
+		Lines       []string
 	}{
-		Now:       time.Now(),
-		SOCKSAddr: net.JoinHostPort(w.cfg.SOCKSHost, fmt.Sprint(w.cfg.SOCKSPort)),
-		MaxLines:  maxLines,
-		Count:     len(lines),
-		Lines:     lines,
+		Version:     w.version,
+		StartedAt:   w.startedAt,
+		RenderStart: renderStart,
+		SOCKSAddr:   w.activeLocalSOCKSAddr(),
+		MaxLines:    maxLines,
+		Count:       len(lines),
+		Lines:       lines,
 	}
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := plainLogsTemplate.Execute(rw, data); err != nil {
@@ -696,12 +728,43 @@ func redirectMsg(rw http.ResponseWriter, key, msg string) {
 	rw.WriteHeader(http.StatusSeeOther)
 }
 
+var groupDescriptions = map[string]string{
+	"x-web":             "X / Twitter web & API traffic routed over Cloudflare edges using TLS 1.3 record-framing evasion.",
+	"google-web":        "Google search, docs, mail, and web traffic over Google edges using TLS 1.3 evasion.",
+	"youtube-web":       "YouTube web & API traffic using SNI-aware TLS record fragmentation.",
+	"youtube-video":     "YouTube / googlevideo media streams using verified GGC edges and TLS evasion.",
+	"github-web":        "GitHub web, API, git, and raw/assets traffic via APAC/Fastly seed edges with TLS 1.3 SNI evasion.",
+	"foreign-frag":      "General foreign HTTPS sites using CircumVolve TLS ClientHello fragmentation.",
+	"default-frag":      "Legacy alias for general foreign HTTPS sites using TLS ClientHello fragmentation.",
+	"forced-fallback":   "Geo-restricted or hard-blocked domains routed directly through the configured upstream proxy (Tier 3).",
+	"upstream-fallback": "Connections that fell back to the upstream proxy after direct Tier-2 evasion failed or timed out.",
+	"bypass-direct":     "Domestic, LAN, and loopback traffic connected directly without modification (Tier 1).",
+	"china-edge":        "Overseas Mode: China websites accelerated via multi-resolver GeoDNS and hedged CDN edge racing (unmodified TLS).",
+	"http-host-split":   "Plaintext foreign HTTP requests evading DPI by splitting the Host: header across writes.",
+	"direct-tcp":        "Non-TLS foreign TCP connections dialed directly over cached reachable IPs.",
+}
+
+func formatElapsed(start time.Time) string {
+	if start.IsZero() {
+		return "-"
+	}
+	d := time.Since(start)
+	if d < 0 {
+		d = 0
+	}
+	return fmt.Sprintf("%.1fms", float64(d.Microseconds())/1000)
+}
+
 var plainStatsTemplate = template.Must(template.New("index.html").Funcs(template.FuncMap{
 	"ts": func(t time.Time) string {
 		if t.IsZero() {
 			return "never"
 		}
 		return t.Format("2006-01-02 15:04:05")
+	},
+	"elapsed": formatElapsed,
+	"groupDesc": func(name string) string {
+		return groupDescriptions[name]
 	},
 	"avglat": func(v float64) string {
 		if v <= 0 {
@@ -733,4 +796,5 @@ var plainLogsTemplate = template.Must(template.New("logs.html").Funcs(template.F
 		}
 		return t.Format("2006-01-02 15:04:05")
 	},
+	"elapsed": formatElapsed,
 }).ParseFS(webTemplatesFS, "web/logs.html"))

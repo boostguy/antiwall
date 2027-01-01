@@ -182,8 +182,15 @@ type Stats struct {
 	mu       sync.Mutex
 	path     string
 	onSave   func() error
+	onDirty  func()
 	data     statsData
 	lastSave time.Time
+}
+
+func (s *Stats) markDirty() {
+	if s != nil && s.onDirty != nil {
+		s.onDirty()
+	}
 }
 
 func newStats(path string) *Stats {
@@ -361,6 +368,7 @@ func (s *Stats) Record(domain, group, strategy, ip string, ok bool, latency time
 	bumpRate(s.data.IPs, ip, ok, latency, now, errMsg)
 	s.recordIPDomainLocked(ip, d)
 	s.recordIPGroupLocked(ip, group)
+	s.markDirty()
 	due := time.Since(s.lastSave) >= statsSaveEvery
 	if due {
 		s.lastSave = now
@@ -396,6 +404,7 @@ func (s *Stats) RecordVisitMode(mode ConnectMode, domain, group, upstream, ip st
 		bumpVisit(mb.Upstreams, upstream, ok, latency, now, errMsg)
 		bumpVisit(mb.IPs, ip, ok, latency, now, errMsg)
 	}
+	s.markDirty()
 	due := time.Since(s.lastSave) >= statsSaveEvery
 	if due {
 		s.lastSave = now
@@ -431,6 +440,7 @@ func (s *Stats) RecordTraffic(mode ConnectMode, domain, group, upstream, ip stri
 		bumpBytes(mb.Upstreams, upstream, reqBytes, respBytes, now)
 		bumpBytes(mb.IPs, ip, reqBytes, respBytes, now)
 	}
+	s.markDirty()
 	due := time.Since(s.lastSave) >= statsSaveEvery
 	if due {
 		s.lastSave = now
@@ -594,6 +604,7 @@ func (s *Stats) Reset() error {
 	s.data = newStatsData()
 	s.data.UpdatedAt = time.Now()
 	s.mu.Unlock()
+	s.markDirty()
 	return s.Save()
 }
 
