@@ -1,5 +1,6 @@
 # edgeway
 
+[![CodeQL](https://github.com/boostguy/edgeway/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/boostguy/edgeway/actions/workflows/github-code-scanning/codeql)
 [![Release](https://img.shields.io/github/v/release/boostguy/edgeway?style=flat-square&color=58a6ff)](https://github.com/boostguy/edgeway/releases)
 [![Build & Release](https://img.shields.io/github/actions/workflow/status/boostguy/edgeway/release.yml?branch=master&style=flat-square)](https://github.com/boostguy/edgeway/actions/workflows/release.yml)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
