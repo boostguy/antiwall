@@ -154,7 +154,7 @@ pre.log-box {
     <div class="meta">
       <span>Proxy: <code>{{.SOCKSAddr}}</code></span>
       <span>Buffered: {{.Count}} / {{.MaxLines}} lines</span>
-      <span>Started: {{ts .StartedAt}}</span>
+      <span>Started: <time class="local-ts" datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{ts .StartedAt}}</time></span>
       <span>Render time: {{elapsed .RenderStart}}</span>
     </div>
   </div>
@@ -167,5 +167,16 @@ pre.log-box {
 {{if .Lines}}<pre class="log-box">{{range .Lines}}{{.}}
 {{end}}</pre>{{else}}<p class="empty">No logs yet.</p>{{end}}
 </div>
+<script>
+(function () {
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  document.querySelectorAll('time.local-ts[datetime]').forEach(function (el) {
+    var d = new Date(el.getAttribute('datetime'));
+    if (isNaN(d.getTime())) return;
+    el.textContent = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  });
+})();
+</script>
 </body>
 </html>

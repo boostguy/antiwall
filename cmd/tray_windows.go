@@ -17,8 +17,9 @@ var embeddedTrayIconICO []byte
 const (
 	swShowNormal = 1
 
-	mbOK        = 0x00000000
-	mbIconError = 0x00000010
+	mbOK          = 0x00000000
+	mbIconError   = 0x00000010
+	mbIconWarning = 0x00000030
 
 	attachParentProcess = ^uint32(0)
 	stdOutputHandle     = ^uint32(10) // -11
@@ -71,17 +72,26 @@ func hasValidStdHandle(which uint32) bool {
 
 func showFatalError(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
-	if !consoleAttached.Load() {
-		titlePtr, _ := syscall.UTF16PtrFromString("edgeway")
-		msgPtr, _ := syscall.UTF16PtrFromString(msg)
-		if titlePtr != nil && msgPtr != nil {
-			_, _, _ = procMessageBoxW.Call(
-				0,
-				uintptr(unsafe.Pointer(msgPtr)),
-				uintptr(unsafe.Pointer(titlePtr)),
-				uintptr(mbOK|mbIconError),
-			)
-		}
+	showMessageBox("edgeway", msg, mbOK|mbIconError)
+}
+
+func showWarning(msg string) {
+	showMessageBox("edgeway — System Proxy Warning", msg, mbOK|mbIconWarning)
+}
+
+func showMessageBox(title, msg string, flags uint32) {
+	if consoleAttached.Load() {
+		return
+	}
+	titlePtr, _ := syscall.UTF16PtrFromString(title)
+	msgPtr, _ := syscall.UTF16PtrFromString(msg)
+	if titlePtr != nil && msgPtr != nil {
+		_, _, _ = procMessageBoxW.Call(
+			0,
+			uintptr(unsafe.Pointer(msgPtr)),
+			uintptr(unsafe.Pointer(titlePtr)),
+			uintptr(flags),
+		)
 	}
 }
 

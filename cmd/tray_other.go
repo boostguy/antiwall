@@ -25,6 +25,8 @@ func showFatalError(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
 }
 
+func showWarning(string) {}
+
 func stopTrayUI() {}
 
 func runWithTray(cfg trayConfig, runServer func() error) error {

@@ -295,6 +295,7 @@ tbody tr:hover td {
 }
 .status-on { color: var(--ok-text); }
 .status-off { color: var(--muted); }
+.status-err { color: var(--err-text); }
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -507,7 +508,7 @@ footer img {
   <div>
     <h1>edgeway{{if .Version}} <span class="ver">{{.Version}}</span>{{end}}</h1>
     <div class="meta">
-      <span>Started: {{ts .StartedAt}}</span>
+      <span>Started: <time class="local-ts" datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{ts .StartedAt}}</time></span>
       <span>Render time: {{elapsed .RenderStart}}</span>
     </div>
   </div>
@@ -628,7 +629,7 @@ footer img {
 {{if .ShowSystemProxy}}
 <tr>
   <td>System proxy (-update={{.AutoUpdate}})</td>
-  <td>{{if .WifiErr}}{{.WifiErr}}{{else}}{{.Wifi.Service}}: HTTP {{if .Wifi.Enabled}}on ({{.Wifi.Server}}:{{.Wifi.Port}}){{else}}off{{end}}, HTTPS {{if .Wifi.SecureEnabled}}on ({{.Wifi.SecureServer}}:{{.Wifi.SecurePort}}){{else}}off{{end}}{{end}}</td>
+  <td>{{if .WifiErr}}<span class="status-err"><b>{{.WifiErr}}</b></span>{{else}}{{.Wifi.Service}}: HTTP {{if .Wifi.Enabled}}<span class="status-on"><b>on</b></span> ({{.Wifi.Server}}:{{.Wifi.Port}}){{else}}<span class="status-err"><b>off</b></span>{{end}}, HTTPS {{if .Wifi.SecureEnabled}}<span class="status-on"><b>on</b></span> ({{.Wifi.SecureServer}}:{{.Wifi.SecurePort}}){{else}}<span class="status-err"><b>off</b></span>{{end}}{{end}}</td>
   <td>
     <div class="actions">
       <form class="inline" method="post" action="/wifi"><input type="hidden" name="action" value="on"><button type="submit">Enable</button></form>
@@ -831,6 +832,14 @@ footer img {
       }
     });
   }
+
+  document.querySelectorAll('time.local-ts[datetime]').forEach(function (el) {
+    var d = new Date(el.getAttribute('datetime'));
+    if (isNaN(d.getTime())) return;
+    function pad(n) { return n < 10 ? '0' + n : '' + n; }
+    el.textContent = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  });
 
   document.querySelectorAll('table.sortable').forEach(function (table) {
     table.querySelectorAll('th[data-sort]').forEach(function (th) {

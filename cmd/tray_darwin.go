@@ -24,6 +24,8 @@ func showFatalError(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
 }
 
+func showWarning(string) {}
+
 func openBrowserURL(rawURL string) {
 	if !isAllowedBrowserURL(rawURL) {
 		return

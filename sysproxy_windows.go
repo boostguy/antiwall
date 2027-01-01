@@ -93,6 +93,17 @@ func setSystemHTTPProxy(host string, port int, enable bool) error {
 	if err := wininetNotifyChange(); err != nil {
 		return err
 	}
+	// Verify the registry change actually stuck (some security suites silently
+	// block or revert HKCU Internet Settings writes without returning an error).
+	if enable {
+		st, err := readSystemHTTPProxy()
+		if err != nil {
+			return fmt.Errorf("verify system proxy: %w", err)
+		}
+		if !st.Enabled || st.Port != port {
+			return fmt.Errorf("registry update did not persist (ProxyEnable=%v, port=%d; may be blocked by security software or policy)", st.Enabled, st.Port)
+		}
+	}
 	return nil
 }
 

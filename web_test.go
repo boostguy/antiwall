@@ -694,7 +694,7 @@ func TestWebHeaderVersionMetaTooltipsAndSortableTables(t *testing.T) {
 	for _, want := range []string{
 		"<title>edgeway v1.2.5</title>",
 		`<h1>edgeway <span class="ver">v1.2.5</span></h1>`,
-		"<span>Started: ",
+		`<span>Started: <time class="local-ts" datetime="`,
 		"<span>Render time: ",
 		`<h2>Strategies <span class="hint">TLS framing · click headers to sort</span></h2>`,
 		`<h2>Groups <span class="hint">domain groups · click headers to sort</span></h2>`,
@@ -702,6 +702,7 @@ func TestWebHeaderVersionMetaTooltipsAndSortableTables(t *testing.T) {
 		`<th data-sort="text">Group</th>`,
 		`class="tip"`,
 		`title="GitHub web, API, git, and raw/assets traffic`,
+		`.status-err { color: var(--err-text); }`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET / missing %q", want)
@@ -720,7 +721,7 @@ func TestWebHeaderVersionMetaTooltipsAndSortableTables(t *testing.T) {
 	for _, want := range []string{
 		"<title>edgeway logs v1.2.5</title>",
 		`<h1>edgeway logs <span class="ver">v1.2.5</span></h1>`,
-		"<span>Started: ",
+		`<span>Started: <time class="local-ts" datetime="`,
 		"<span>Render time: ",
 	} {
 		if !strings.Contains(logsBody, want) {

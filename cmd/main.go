@@ -123,7 +123,12 @@ func main() {
 	proxyUpdated := false
 	if *updateFlag {
 		if err := edgeway.SetWiFiHTTPProxyForAddr(localAddr, true); err != nil {
-			fmt.Fprintf(os.Stderr, "system HTTP/HTTPS proxy: %v\n", err)
+			msg := fmt.Sprintf("Failed to update system HTTP/HTTPS proxy: %v\n\n"+
+				"Security software or group policy may have blocked the registry change.\n"+
+				"edgeway is still running — you can click Enable at http://%s/ or set your OS proxy manually to %s.",
+				err, localAddr, localAddr)
+			fmt.Fprintf(memLog, "system HTTP/HTTPS proxy: %v\n", err)
+			go showWarning(msg)
 		} else {
 			proxyUpdated = true
 			fmt.Printf("system HTTP/HTTPS proxy -> %s\n", localAddr)
