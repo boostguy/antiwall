@@ -180,8 +180,59 @@ func (s *SOCKSServer) httpConnect(c net.Conn, br *bufio.Reader, req *http.Reques
 	if !s.cfg.Quiet {
 		s.log.Printf("http CONNECT %s:%d (%s/%s via %s)", host, port, mode, upName, formatViaCost(ip, lat))
 	}
+	if port == 80 && mode == ModeBreak && !s.isOverseas() {
+		upBytes, downBytes := s.relayHTTPConnectPort80(c, br, up, host)
+		RecordTraffic(mode, host, groupName, upName, ip, upBytes, downBytes)
+		return
+	}
 	upBytes, downBytes := relayBidirectional(c, br, up)
 	RecordTraffic(mode, host, groupName, upName, ip, upBytes, downBytes)
+}
+
+// relayHTTPConnectPort80 splits the first plain-HTTP request's Host header
+// when a client tunnels HTTP/1.x through CONNECT host:80, leaving non-HTTP
+// protocols untouched.
+func (s *SOCKSServer) relayHTTPConnectPort80(client net.Conn, br *bufio.Reader, up net.Conn, host string) (upBytes, downBytes int64) {
+	_ = client.SetReadDeadline(time.Now().Add(s.cfg.HelloTimeout))
+	hdr, err := br.Peek(4)
+	_ = client.SetReadDeadline(time.Time{})
+	if err == nil && isHTTPMethodPrefix(hdr) {
+		var reqBuf bytes.Buffer
+		_ = client.SetReadDeadline(time.Now().Add(s.cfg.HelloTimeout))
+		for reqBuf.Len() < 64*1024 {
+			line, rerr := br.ReadBytes('\n')
+			if len(line) > 0 {
+				reqBuf.Write(line)
+			}
+			if rerr != nil {
+				break
+			}
+			if bytes.Equal(line, []byte("\r\n")) || bytes.Equal(line, []byte("\n")) {
+				break
+			}
+		}
+		_ = client.SetReadDeadline(time.Time{})
+		if reqBuf.Len() > 0 {
+			if werr := writeSplitHostHTTP(up, reqBuf.Bytes(), host); werr != nil {
+				return int64(reqBuf.Len()), 0
+			}
+			u, d := relayBidirectional(client, br, up)
+			return int64(reqBuf.Len()) + u, d
+		}
+	}
+	return relayBidirectional(client, br, up)
+}
+
+func isHTTPMethodPrefix(b []byte) bool {
+	if len(b) < 4 {
+		return false
+	}
+	switch string(b[:4]) {
+	case "GET ", "HEAD", "POST", "PUT ", "DELE", "OPTI", "PATC":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
@@ -263,6 +314,42 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 				up = nil
 			}
 		}
+		// If forced-fallback upstream is unreachable, retry direct break.
+		if err != nil || resp == nil {
+			fbErrMsg := "empty response"
+			if err != nil {
+				fbErrMsg = err.Error()
+			}
+			s.recordVisitMode(ModeFallback, host, groupName, s.upstreamForMode(ModeFallback), ip, false, 0, fbErrMsg)
+			mode = ModeBreak
+			if s.isOverseas() {
+				groupName = groupChinaEdge.Name
+				bStart := time.Now()
+				up, _, err = s.dialOverseasChinaEdge(host, port)
+				if err == nil {
+					ip = remoteIP(up)
+					resp, err = tryRoundTrip(up, false)
+					lat = time.Since(bStart)
+					if err != nil {
+						_ = up.Close()
+						up = nil
+					}
+				}
+			} else {
+				groupName = "http-host-split"
+				bStart := time.Now()
+				up, err = s.dialBreakDirect(host, port, focus)
+				if err == nil {
+					ip = remoteIP(up)
+					resp, err = tryRoundTrip(up, true)
+					lat = time.Since(bStart)
+					if err != nil {
+						_ = up.Close()
+						up = nil
+					}
+				}
+			}
+		}
 	} else {
 		mode = ModeBreak
 		if s.isOverseas() {
@@ -342,8 +429,9 @@ func (s *SOCKSServer) httpForward(c net.Conn, req *http.Request) {
 	}
 }
 
-// writeSplitHostHTTP writes rawReq split across two TCP segments inside host
-// so plain-HTTP Host headers are never transmitted intact in one segment.
+// writeSplitHostHTTP writes rawReq split across two TCP segments inside the
+// Host header value so plain-HTTP Host headers are never transmitted intact in
+// one segment (even when the hostname also appears earlier in the URL/query).
 func writeSplitHostHTTP(conn net.Conn, rawReq []byte, host string) error {
 	if host == "" {
 		return writeAll(conn, rawReq)
@@ -351,7 +439,7 @@ func writeSplitHostHTTP(conn net.Conn, rawReq []byte, host string) error {
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	idx := bytes.Index(rawReq, []byte(host))
+	idx := findHTTPHostHeaderOffset(rawReq, host)
 	if idx < 0 || len(host) < 2 {
 		return writeAll(conn, rawReq)
 	}
@@ -361,6 +449,40 @@ func writeSplitHostHTTP(conn net.Conn, rawReq []byte, host string) error {
 	}
 	time.Sleep(10 * time.Millisecond)
 	return writeAll(conn, rawReq[cut:])
+}
+
+// findHTTPHostHeaderOffset returns the byte offset of host inside the HTTP
+// Host: header line (before the blank header terminator), falling back to the
+// first occurrence of host in rawReq if no Host header line is present.
+func findHTTPHostHeaderOffset(rawReq []byte, host string) int {
+	hdrEnd := bytes.Index(rawReq, []byte("\r\n\r\n"))
+	if hdrEnd < 0 {
+		hdrEnd = len(rawReq)
+	}
+	lowerHost := strings.ToLower(host)
+	lineStart := 0
+	for lineStart < hdrEnd {
+		relEnd := bytes.IndexByte(rawReq[lineStart:hdrEnd], '\n')
+		var lineEnd int
+		if relEnd < 0 {
+			lineEnd = hdrEnd
+		} else {
+			lineEnd = lineStart + relEnd
+		}
+		line := rawReq[lineStart:lineEnd]
+		if len(line) > 5 && strings.EqualFold(string(line[:5]), "host:") {
+			val := string(line[5:])
+			lowerVal := strings.ToLower(val)
+			if pos := strings.Index(lowerVal, lowerHost); pos >= 0 {
+				return lineStart + 5 + pos
+			}
+		}
+		if relEnd < 0 {
+			break
+		}
+		lineStart = lineEnd + 1
+	}
+	return bytes.Index(rawReq, []byte(host))
 }
 
 type countingWriter struct {

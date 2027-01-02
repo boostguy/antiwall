@@ -53,6 +53,7 @@ type WebServer struct {
 	proxyMu   sync.RWMutex
 	proxy     *SOCKSServer
 	mux       *http.ServeMux
+	handler   http.Handler
 	srv       *http.Server
 	ln        net.Listener
 }
@@ -99,12 +100,37 @@ func NewWebServer(cfg WebConfig) *WebServer {
 	mux.HandleFunc("/settings/listen", w.updateListen)
 	mux.HandleFunc("/settings/region", w.updateRegion)
 	w.mux = mux
+	w.handler = requireLocalWrite(mux)
 	w.srv = &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           mux,
+		Handler:           w.handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return w
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	s := strings.TrimSpace(remoteAddr)
+	if s == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		host = s
+	}
+	host = strings.Trim(host, "[]")
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func requireLocalWrite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !isLoopbackRemoteAddr(r.RemoteAddr) {
+			http.Error(rw, "forbidden: only loopback (127.0.0.1) can perform write actions", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(rw, r)
+	})
 }
 
 // SetProxy attaches the live SOCKSServer so / displays live runtime settings
@@ -123,7 +149,7 @@ func (w *WebServer) liveProxy() *SOCKSServer {
 
 // Handler returns the http.Handler so the proxy listener can serve the web UI
 // directly on the same port.
-func (w *WebServer) Handler() http.Handler { return w.mux }
+func (w *WebServer) Handler() http.Handler { return w.handler }
 
 // ListenAndServe starts the web UI on its own listener (when not shared with proxy).
 func (w *WebServer) ListenAndServe() error {

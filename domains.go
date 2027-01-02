@@ -111,12 +111,17 @@ var defaultBlockedDomains = []string{
 	"twitter.com",
 	"t.co",
 	"twimg.com",
-	// Google web
+	// Google web & Play Store / APK download CDNs
 	"google.com",
 	"google.com.hk",
 	"googleapis.com",
 	"googleusercontent.com",
 	"gstatic.com",
+	"gvt1.com",
+	"gvt2.com",
+	"gvt3.com",
+	"googlezip.net",
+	"xn--ngstr-lra8j.com",
 	// YouTube web & video
 	"youtube.com",
 	"youtu.be",
@@ -247,6 +252,11 @@ var googleEdgeSuffixes = []string{
 	"gstatic.com",
 	"googleapis.com",
 	"googleusercontent.com",
+	"gvt1.com",
+	"gvt2.com",
+	"gvt3.com",
+	"googlezip.net",
+	"xn--ngstr-lra8j.com",
 	"googlesyndication.com",
 	"doubleclick.net",
 }
@@ -281,6 +291,27 @@ var googleEdgeSeedsV6 = []string{
 // rather than GFE web frontends.
 func IsGoogleVideoDomain(domain string) bool {
 	return domainMatches(domain, "googlevideo.com") || domainMatches(domain, "c.youtube.com")
+}
+
+// IsGoogleGGCDomain reports whether domain is a Google Global Cache (GGC) node,
+// including YouTube video caches (*.googlevideo.com, *.c.youtube.com) and Play
+// Store / Google download cache nodes (e.g. rr5---sn-oji3bc-5m.gvt1.com).
+// GGC nodes must never fall back to generic GFE web frontend seeds.
+func IsGoogleGGCDomain(domain string) bool {
+	if IsGoogleVideoDomain(domain) {
+		return true
+	}
+	d := normalizeDomain(domain)
+	first, _, ok := strings.Cut(d, ".")
+	if !ok || !strings.Contains(first, "---sn-") {
+		return false
+	}
+	for _, s := range []string{"gvt1.com", "gvt2.com", "gvt3.com", "xn--ngstr-lra8j.com"} {
+		if domainMatches(d, s) {
+			return true
+		}
+	}
+	return false
 }
 
 var xDomains = []string{
@@ -483,9 +514,23 @@ func isYouTubeDomain(domain string) bool {
 	return false
 }
 
+func isPlayStoreAPIDomain(domain string) bool {
+	d := normalizeDomain(domain)
+	switch d {
+	case "play-fe.googleapis.com", "play.googleapis.com", "android.clients.google.com", "play.google.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func prefersGoogleIPv6(domain string) bool {
+	return isYouTubeDomain(domain) || isPlayStoreAPIDomain(domain)
+}
+
 // IsGoogleEdgeDomain reports whether the bootstrap Google edge IPs are relevant.
 func IsGoogleEdgeDomain(domain string) bool {
-	if IsGoogleVideoDomain(domain) {
+	if IsGoogleGGCDomain(domain) {
 		return false
 	}
 	if isGoogleDomain(domain) {

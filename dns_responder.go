@@ -276,7 +276,7 @@ func resolveEvasionForDNS(host string, qtype uint16, dnsServers []string, timeou
 	}
 
 	// Filter out GFW-poisoned answers for Google/YouTube/GGC and X/Twitter.
-	if IsGoogleVideoDomain(norm) || IsGoogleEdgeDomain(norm) {
+	if IsGoogleGGCDomain(norm) || IsGoogleEdgeDomain(norm) {
 		strIPs = filterGoogleEdges(strIPs)
 	} else if IsXDomain(norm) {
 		strIPs = filterCloudflareEdges(strIPs)

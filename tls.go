@@ -751,6 +751,10 @@ var cloudflareEdgePrefixes = parseIPPrefixes(
 )
 
 var googleEdgePrefixes = parseIPPrefixes(
+	"64.233.160.0/19",
+	"66.102.0.0/20",
+	"66.249.64.0/19",
+	"72.14.192.0/18",
 	"74.125.0.0/16",
 	"108.177.0.0/17",
 	"120.232.232.0/22",
@@ -758,6 +762,7 @@ var googleEdgePrefixes = parseIPPrefixes(
 	"172.217.0.0/16",
 	"172.253.0.0/16",
 	"173.194.0.0/16",
+	"192.178.0.0/15",
 	"209.85.128.0/17",
 	"216.58.192.0/19",
 	"216.239.32.0/19",
@@ -826,14 +831,14 @@ func filterGoogleEdges(ips []string) []string {
 		}
 	}
 	if len(out) == 0 {
-		return ips
+		return nil
 	}
 	return out
 }
 
 // ResolveFocusCandidates resolves a focus domain with step-1 DNS evasion.
 func ResolveFocusCandidates(domain string, servers []string, timeout time.Duration) []string {
-	if IsGoogleVideoDomain(domain) {
+	if IsGoogleGGCDomain(domain) {
 		var v6, v4 []string
 		var wg sync.WaitGroup
 		wg.Add(1)

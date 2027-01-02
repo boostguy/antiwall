@@ -61,6 +61,7 @@ func TestUnifiedStateStorePersistencePermissionsAndIsolation(t *testing.T) {
 	}
 	w := NewWebServer(WebConfig{Resolver: rc, Stats: reloaded.Stats()})
 	req := httptest.NewRequest(http.MethodPost, "/cache/clear", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
 	rr := httptest.NewRecorder()
 	w.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusSeeOther {
@@ -116,6 +117,7 @@ func TestSettingsPersistenceViaStateAndWebUI(t *testing.T) {
 	post := func(path string, vals url.Values) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(vals.Encode()))
+		req.RemoteAddr = "127.0.0.1:12345"
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rr := httptest.NewRecorder()
 		w.Handler().ServeHTTP(rr, req)

@@ -732,3 +732,119 @@ func TestWebHeaderVersionMetaTooltipsAndSortableTables(t *testing.T) {
 		t.Errorf("GET /logs should no longer render old Rendered: label")
 	}
 }
+
+func TestWebWriteActionsRequireLoopbackIP(t *testing.T) {
+	logs := NewMemLog(10, nil)
+	_, _ = io.WriteString(logs, "keep-this-log\n")
+	st := newStats("")
+	st.RecordVisitMode(ModeBreak, "x.com", "x-web", "direct", "172.64.150.129", true, 10*time.Millisecond, "")
+	rc, err := OpenResolverCache(CacheConfig{Cache: newIPCache(""), TTL: 10 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Cache().SetResolved("example.com", []string{"93.184.216.34"}, time.Now())
+
+	srv := NewSOCKSServer(SOCKSConfig{Addr: "127.0.0.1:1080", Quiet: true})
+	w := NewWebServer(WebConfig{
+		Proxy:    srv,
+		Resolver: rc,
+		Stats:    st,
+		Logs:     logs,
+	})
+
+	// Unit check on address parsing.
+	for addr, want := range map[string]bool{
+		"127.0.0.1:54321":         true,
+		"127.0.0.1":               true,
+		"[::ffff:127.0.0.1]:8080": true,
+		"[::1]:8080":              true,
+		"192.168.1.50:54321":      false,
+		"10.0.0.2:54321":          false,
+		"192.0.2.1:1234":          false,
+		"localhost:54321":         false,
+		"127.0.0.1.evil.com:80":   false,
+		"":                        false,
+	} {
+		if got := isLoopbackRemoteAddr(addr); got != want {
+			t.Errorf("isLoopbackRemoteAddr(%q) = %v, want %v", addr, got, want)
+		}
+	}
+
+	// Non-loopback clients can still read GET / and GET /logs.
+	for _, path := range []string{"/", "/logs"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "192.168.1.50:44444"
+		rec := httptest.NewRecorder()
+		w.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("non-loopback GET %s status = %d, want 200", path, rec.Code)
+		}
+	}
+
+	// Non-loopback clients are blocked on every write route even with spoofed headers.
+	writePaths := []string{
+		"/logs/clear",
+		"/test",
+		"/tools/edge-ips",
+		"/tools/fb-edges",
+		"/wifi",
+		"/stats/reset",
+		"/cache/clear",
+		"/settings/ss",
+		"/settings/forced",
+		"/settings/listen",
+		"/settings/region",
+	}
+	for _, path := range writePaths {
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+			req := httptest.NewRequest(method, path, strings.NewReader("action=clear&region=overseas&listen=0.0.0.0:9999"))
+			req.RemoteAddr = "192.168.1.50:44444"
+			req.Host = "127.0.0.1:1080"
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Forwarded-For", "127.0.0.1")
+			req.Header.Set("X-Real-IP", "127.0.0.1")
+			rec := httptest.NewRecorder()
+			w.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("non-loopback %s %s status = %d, want 403", method, path, rec.Code)
+			}
+		}
+	}
+
+	// Verify no state was mutated.
+	if len(logs.Lines()) != 1 {
+		t.Fatalf("logs mutated by non-loopback POST: %v", logs.Lines())
+	}
+	if st.DomainRate("x.com").Visits != 1 {
+		t.Fatalf("stats mutated by non-loopback POST")
+	}
+	if rc.Cache().Record("example.com") == nil {
+		t.Fatalf("cache mutated by non-loopback POST")
+	}
+	if srv.Region() != RegionChina || srv.ListenAddr() != "127.0.0.1:1080" {
+		t.Fatalf("proxy settings mutated by non-loopback POST: region=%s listen=%s", srv.Region(), srv.ListenAddr())
+	}
+
+	// Loopback POST succeeds and clears logs.
+	okReq := httptest.NewRequest(http.MethodPost, "/logs/clear", nil)
+	okReq.RemoteAddr = "127.0.0.1:55555"
+	okRec := httptest.NewRecorder()
+	w.Handler().ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusSeeOther {
+		t.Fatalf("loopback POST /logs/clear status = %d, want 303", okRec.Code)
+	}
+	if len(logs.Lines()) != 0 {
+		t.Fatalf("loopback POST /logs/clear did not clear logs: %v", logs.Lines())
+	}
+
+	// IPv4-mapped IPv6 loopback POST also succeeds.
+	okReq2 := httptest.NewRequest(http.MethodPost, "/settings/region", strings.NewReader("region=china"))
+	okReq2.RemoteAddr = "[::ffff:127.0.0.1]:55556"
+	okReq2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okRec2 := httptest.NewRecorder()
+	w.Handler().ServeHTTP(okRec2, okReq2)
+	if okRec2.Code != http.StatusSeeOther {
+		t.Fatalf("ipv4-mapped loopback POST /settings/region status = %d, want 303", okRec2.Code)
+	}
+}
+

@@ -104,7 +104,7 @@ func domainGroupFor(host string) DomainGroup {
 		return groupX
 	case IsGitHubDomain(d):
 		return groupGitHub
-	case IsGoogleVideoDomain(d):
+	case IsGoogleGGCDomain(d):
 		return groupGoogleVideo
 	case isYouTubeDomain(d):
 		return groupYouTube
@@ -1080,8 +1080,6 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 		} else if sni != "" && net.ParseIP(dstHost) != nil {
 			target = sni
 		}
-	} else if sni != "" && net.ParseIP(dstHost) != nil {
-		target = sni
 	}
 	bypass := s.isBypassTarget(target)
 
@@ -1134,10 +1132,15 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 		return
 	}
 
-	// Forced-fallback domains (PolicyWork + upstream configured) go straight to Tier 3.
+	// Forced-fallback domains (PolicyWork + upstream configured) try Tier 3 first;
+	// if upstream fails before returning any server bytes, fall through to Tier 2
+	// direct break so Play Store auth/APIs stay usable when an SS link is stale.
+	triedForcedFallback := false
 	if curUp := s.currentUpstream(); curUp != nil && s.isForcedFallback(target) {
-		s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, groupForcedFallback)
-		return
+		triedForcedFallback = true
+		if s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, groupForcedFallback) {
+			return
+		}
 	}
 
 	// Overseas Mode: accelerate China targets via multi-resolver DNS + parallel
@@ -1217,9 +1220,11 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	}
 
 	// Tier 3: fallback to upstream proxy (Shadowsocks / SOCKS5 / HTTP CONNECT).
-	if curUp := s.currentUpstream(); curUp != nil {
-		s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, grp)
-		return
+	if !triedForcedFallback {
+		if curUp := s.currentUpstream(); curUp != nil {
+			s.relayTLSViaUpstream(curUp, client, br, records, flightBytes, target, port, grp)
+			return
+		}
 	}
 
 	detail := fmt.Sprintf("%v", derr)
@@ -1229,21 +1234,21 @@ func (s *SOCKSServer) relayTLS(client net.Conn, br *bufio.Reader, dstHost string
 	s.logOutcomeMode(ModeBreak, target, grp, "", totalLat, false, detail)
 }
 
-func (s *SOCKSServer) relayTLSViaUpstream(curUp *UpstreamProxy, client net.Conn, br *bufio.Reader, records [][]byte, flightBytes int64, target string, port int, grp DomainGroup) {
+func (s *SOCKSServer) relayTLSViaUpstream(curUp *UpstreamProxy, client net.Conn, br *bufio.Reader, records [][]byte, flightBytes int64, target string, port int, grp DomainGroup) bool {
 	start := time.Now()
 	addr := net.JoinHostPort(target, strconv.Itoa(port))
 	upName := "upstream " + curUp.String()
 	up, err := s.dialUpstream(curUp, addr)
 	if err != nil {
 		s.logOutcomeMode(ModeFallback, target, grp, "", time.Since(start), false, fmt.Sprintf("%s: %v", upName, err))
-		return
+		return false
 	}
 	defer up.Close()
 
 	for _, r := range records {
 		if err := writeAll(up, r); err != nil {
 			s.logOutcomeMode(ModeFallback, target, grp, "", time.Since(start), false, fmt.Sprintf("%s: %v", upName, err))
-			return
+			return false
 		}
 	}
 
@@ -1257,15 +1262,16 @@ func (s *SOCKSServer) relayTLSViaUpstream(curUp *UpstreamProxy, client net.Conn,
 			detail += ": " + rerr.Error()
 		}
 		s.logOutcomeMode(ModeFallback, target, grp, "", time.Since(start), false, detail)
-		return
+		return false
 	}
 	lat := time.Since(start)
 	s.logOutcomeMode(ModeFallback, target, grp, addr, lat, true, fmt.Sprintf("%s via %s", upName, addr))
 	if _, err := client.Write(buf[:n]); err != nil {
-		return
+		return true
 	}
 	upBytes, downBytes := relayBidirectional(client, br, up)
 	RecordTraffic(ModeFallback, target, grp.Name, upName, addr, flightBytes+upBytes, int64(n)+downBytes)
+	return true
 }
 
 func formatLogDuration(d time.Duration) string {
@@ -1431,14 +1437,16 @@ func (s *SOCKSServer) dialThreeTier(host string, port int, focus, bypass bool) (
 		return up, ModeBypass, "bypass-direct", remoteIP(up), time.Since(start), nil
 	}
 
+	triedForcedFallback := false
 	if curUp := s.currentUpstream(); curUp != nil && s.isForcedFallback(host) {
+		triedForcedFallback = true
 		fbStart := time.Now()
 		addr := net.JoinHostPort(host, strconv.Itoa(port))
 		fb, fbErr := s.dialUpstream(curUp, addr)
-		if fbErr != nil {
-			return nil, ModeFallback, groupForcedFallback.Name, "", 0, fbErr
+		if fbErr == nil {
+			return fb, ModeFallback, groupForcedFallback.Name, addr, time.Since(fbStart), nil
 		}
-		return fb, ModeFallback, groupForcedFallback.Name, addr, time.Since(fbStart), nil
+		// Upstream unreachable: fall through to direct Tier-2 break.
 	}
 
 	var (
@@ -1463,14 +1471,16 @@ func (s *SOCKSServer) dialThreeTier(host string, port int, focus, bypass bool) (
 		}
 	}
 
-	if curUp := s.currentUpstream(); curUp != nil {
-		fbStart := time.Now()
-		addr := net.JoinHostPort(host, strconv.Itoa(port))
-		fb, fbErr := s.dialUpstream(curUp, addr)
-		if fbErr == nil {
-			return fb, ModeFallback, "upstream-fallback", addr, time.Since(fbStart), nil
+	if !triedForcedFallback {
+		if curUp := s.currentUpstream(); curUp != nil {
+			fbStart := time.Now()
+			addr := net.JoinHostPort(host, strconv.Itoa(port))
+			fb, fbErr := s.dialUpstream(curUp, addr)
+			if fbErr == nil {
+				return fb, ModeFallback, "upstream-fallback", addr, time.Since(fbStart), nil
+			}
+			return nil, ModeFallback, "upstream-fallback", "", 0, fbErr
 		}
-		return nil, ModeFallback, "upstream-fallback", "", 0, fbErr
 	}
 	return nil, ModeBreak, "direct-tcp", "", 0, err
 }
@@ -1488,7 +1498,7 @@ func (s *SOCKSServer) blockedRetryTTL() time.Duration {
 
 func (s *SOCKSServer) resolveBreakCandidates(target string, port int, focus bool) []string {
 	if focus {
-		return s.resolveFocus(target)
+		return s.resolveFocusForPort(target, port)
 	}
 	if net.ParseIP(target) != nil {
 		return []string{target}
@@ -1570,20 +1580,49 @@ func (s *SOCKSServer) dialIPs(host string, ips []string, port int) (net.Conn, er
 }
 
 func (s *SOCKSServer) resolveFocus(host string) []string {
+	return s.resolveFocusForPort(host, 443)
+}
+
+func (s *SOCKSServer) resolveFocusForPort(host string, port int) []string {
 	reach := []string{}
 	other := []string{}
 	blockedFresh := make(map[string]bool)
+	altPort := false
 	if s.cfg.Resolver != nil {
-		rec, err := s.cfg.Resolver.Refresh(host, false)
-		if err != nil {
-			s.log.Printf("resolve %s: %v", host, err)
+		probePort := s.cfg.Resolver.Config().Port
+		if probePort <= 0 {
+			probePort = 443
+		}
+		altPort = port > 0 && port != probePort
+		var rec *DomainRecord
+		if altPort {
+			// Resolver probes probePort (usually 443); do not overwrite or
+			// reject IPs for services running on other ports (e.g. mtalk:5228).
+			now := time.Now()
+			rec = s.cfg.Resolver.Cache().Record(host)
+			if rec == nil || len(rec.IPs) == 0 || !rec.DNSFresh(s.cfg.CacheTTL, now) {
+				if len(s.cfg.DNSServers) > 0 {
+					other = ResolveFocusCandidates(host, s.cfg.DNSServers, s.cfg.DNSTimeout)
+					if len(other) > 0 {
+						s.cfg.Resolver.Cache().SetResolved(host, other, now)
+					}
+				}
+			}
+		} else {
+			var err error
+			rec, err = s.cfg.Resolver.Refresh(host, false)
+			if err != nil {
+				s.log.Printf("resolve %s: %v", host, err)
+			}
 		}
 		if rec != nil {
 			now := time.Now()
-			reach = rec.Reachable(s.cfg.CacheTTL, now)
+			if !altPort {
+				reach = rec.Reachable(s.cfg.CacheTTL, now)
+			}
 			for _, r := range rec.IPs {
-				other = append(other, r.IP)
-				if r.Status == IPBlocked && r.Fresh(s.cfg.CacheTTL, now) {
+				other = appendUnique(other, r.IP)
+				if !altPort && r.Status == IPBlocked && r.Fresh(s.cfg.CacheTTL, now) {
 					blockedFresh[r.IP] = true
 				}
 			}
@@ -1597,7 +1636,7 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 	if IsXDomain(host) {
 		ips = appendUnique(ips, xEdgeSeeds...)
 	}
-	if IsGoogleVideoDomain(host) {
+	if IsGoogleGGCDomain(host) {
 		v6Avail := hasGlobalIPv6()
 		var good []string
 		for _, ip := range reach {
@@ -1617,6 +1656,17 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 				}
 			}
 		}
+		if len(good) == 0 && s.log != nil {
+			sample := ""
+			if len(other) > 0 {
+				limit := len(other)
+				if limit > 3 {
+					limit = 3
+				}
+				sample = " sample=" + strings.Join(other[:limit], ",")
+			}
+			s.log.Printf("ggc %s: 0 usable Google IPs (reach=%d other=%d v6=%v%s)", host, len(reach), len(other), v6Avail, sample)
+		}
 		return orderIPsByFamily(good, v6Avail)
 	}
 	if IsGoogleEdgeDomain(host) {
@@ -1627,8 +1677,14 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 				googleReach = append(googleReach, ip)
 			}
 		}
+		var googleOther []string
+		for _, ip := range other {
+			if isGoogleEdgeIP(ip) && !blockedFresh[ip] && (v6Avail || !isIPv6String(ip)) {
+				googleOther = appendUnique(googleOther, ip)
+			}
+		}
 		var goodV6, badV6 []string
-		if v6Avail && isYouTubeDomain(host) {
+		if v6Avail && prefersGoogleIPv6(host) {
 			for _, seed := range googleEdgeSeedsV6 {
 				if blockedFresh[seed] {
 					badV6 = append(badV6, seed)
@@ -1648,7 +1704,7 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 				goodV4 = append(goodV4, seed)
 			}
 		}
-		if v6Avail && isYouTubeDomain(host) {
+		if v6Avail && prefersGoogleIPv6(host) {
 			ips = append([]string(nil), orderIPsByFamily(googleReach, true)...)
 			ips = appendUnique(ips, goodV6...)
 			ips = appendUnique(ips, goodV4...)
@@ -1658,7 +1714,20 @@ func (s *SOCKSServer) resolveFocus(host string) []string {
 			}
 			return orderIPsByFamily(ips, true)
 		}
+		if altPort {
+			// Non-443 services (e.g. mtalk.google.com:5228) must use their own
+			// DNS-resolved Google IPs; fall back to GFE seeds only if DNS yielded none.
+			ips = appendUnique(nil, googleOther...)
+			if len(ips) == 0 {
+				ips = appendUnique(ips, goodV4...)
+			}
+			if len(ips) == 0 {
+				ips = appendUnique(ips, badV4...)
+			}
+			return ips
+		}
 		ips = append([]string(nil), googleReach...)
+		ips = appendUnique(ips, googleOther...)
 		ips = appendUnique(ips, goodV4...)
 		if len(ips) == 0 {
 			ips = appendUnique(ips, badV4...)
