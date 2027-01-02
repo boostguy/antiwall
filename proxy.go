@@ -112,13 +112,36 @@ func ParseUpstreamProxy(raw string) (*UpstreamProxy, error) {
 	return p, nil
 }
 
-// String returns a credential-free description suitable for logs.
+func redactProxyAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = strings.Trim(addr, "[]")
+		port = ""
+	}
+	masked := "***"
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		if i := strings.LastIndex(host, ":"); i >= 0 && i+1 < len(host) {
+			masked = "[***:" + host[i+1:] + "]"
+		} else {
+			masked = "[***]"
+		}
+	} else if i := strings.LastIndex(host, "."); i >= 0 && i+1 < len(host) {
+		masked = "***." + host[i+1:]
+	}
+	if port == "" {
+		return masked
+	}
+	return masked + ":" + port
+}
+
+// String returns a credential- and host-redacted description for Shadowsocks
+// (e.g. ss://aes-256-gcm@***.42:443) suitable for the web UI and logs.
 func (p *UpstreamProxy) String() string {
 	if p == nil {
 		return "direct"
 	}
 	if p.kind == proxyShadowsocks && p.ss != nil {
-		return "ss://" + p.ss.Method + "@" + p.addr
+		return "ss://" + p.ss.Method + "@" + redactProxyAddr(p.addr)
 	}
 	kind := "http"
 	if p.kind == proxySOCKS5 {

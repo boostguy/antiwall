@@ -52,53 +52,53 @@ func TestParseShadowsocksURI(t *testing.T) {
 			raw:      "ss://" + sip002User + "@ss.example.com:8388#hk-node",
 			wantAddr: "ss.example.com:8388",
 			wantPass: "s3cr3t:pass",
-			wantStr:  "ss://aes-128-gcm@ss.example.com:8388",
+			wantStr:  "ss://aes-128-gcm@***.com:8388",
 			secret:   sip002User,
 		},
 		{
 			raw:      "ss://" + sip002AppExport + "@203.0.113.42:443#ss.example",
 			wantAddr: "203.0.113.42:443",
 			wantPass: dummyHexPass,
-			wantStr:  "ss://chacha20-ietf-poly1305@203.0.113.42:443",
+			wantStr:  "ss://chacha20-ietf-poly1305@***.42:443",
 			secret:   sip002AppExport,
 		},
 		{
 			raw:      "ss://" + sip002Escaped + "@203.0.113.43:443/#node%20one",
 			wantAddr: "203.0.113.43:443",
 			wantPass: "dummy-pad-1",
-			wantStr:  "ss://aes-256-gcm@203.0.113.43:443",
+			wantStr:  "ss://aes-256-gcm@***.43:443",
 			secret:   sip002Padded,
 		},
 		{
 			raw:      "  SS://" + sip002BrokenPad[:8] + "\n" + sip002BrokenPad[8:] + "@203.0.113.44:8388/?plugin=none#wrapped  ",
 			wantAddr: "203.0.113.44:8388",
 			wantPass: "z9q2",
-			wantStr:  "ss://aes-128-gcm@203.0.113.44:8388",
+			wantStr:  "ss://aes-128-gcm@***.44:8388",
 		},
 		{
 			raw:      "ss://chacha20-ietf-poly1305:plainpass@[2001:db8::1]:443?plugin=none#v6",
 			wantAddr: "[2001:db8::1]:443",
 			wantPass: "plainpass",
-			wantStr:  "ss://chacha20-ietf-poly1305@[2001:db8::1]:443",
+			wantStr:  "ss://chacha20-ietf-poly1305@[***:1]:443",
 		},
 		{
 			raw:      "ss://" + legacyFull + "#legacy",
 			wantAddr: "198.51.100.7:8388",
 			wantPass: "my-pass",
-			wantStr:  "ss://aes-256-gcm@198.51.100.7:8388",
+			wantStr:  "ss://aes-256-gcm@***.7:8388",
 			secret:   legacyFull,
 		},
 		{
 			raw:      "ss://" + legacyEscaped + "/?plugin=none#legacy-escaped",
 			wantAddr: "198.51.100.8:8388",
 			wantPass: "p1",
-			wantStr:  "ss://aes-128-gcm@198.51.100.8:8388",
+			wantStr:  "ss://aes-128-gcm@***.8:8388",
 		},
 		{
 			raw:      "ss://" + legacyEndsSlash + "#legacy-slash",
 			wantAddr: "198.51.100.9:443",
 			wantPass: "p1",
-			wantStr:  "ss://aes-128-gcm@198.51.100.9:443",
+			wantStr:  "ss://aes-128-gcm@***.9:443",
 		},
 	}
 
@@ -115,6 +115,9 @@ func TestParseShadowsocksURI(t *testing.T) {
 		}
 		if got := p.String(); got != tc.wantStr {
 			t.Fatalf("%q: String() = %q, want %q", tc.raw, got, tc.wantStr)
+		}
+		if host, _, _ := net.SplitHostPort(tc.wantAddr); host != "" && strings.Contains(p.String(), host) {
+			t.Fatalf("%q: String() leaked server host/IP %q: %q", tc.raw, host, p.String())
 		}
 		if strings.Contains(p.String(), tc.wantPass) {
 			t.Fatalf("%q: String() leaked password: %q", tc.raw, p.String())

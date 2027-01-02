@@ -468,17 +468,24 @@ func TestWebDynamicSSLifecycleAndForcedFallback(t *testing.T) {
 		t.Fatalf("initial traffic = %q, want via-direct-break", got)
 	}
 
-	// 2. Save SS link -> starts immediately (ss_enabled defaults to true), password redacted, built-in forced domain uses SS.
+	// 2. Save SS link -> starts immediately (ss_enabled defaults to true), password & IP redacted, built-in forced domain uses SS.
+	maskedSS := "ss://aes-128-gcm@" + redactProxyAddr(ssAddr)
 	loc := postForm("/settings/ss", url.Values{"action": {"set"}, "ss": {ssURI}})
-	if !strings.Contains(loc, "msg=") || strings.Contains(loc, "live-secret") {
+	if !strings.Contains(loc, "msg=") || strings.Contains(loc, "live-secret") || strings.Contains(loc, url.QueryEscape(ssAddr)) || strings.Contains(loc, ssAddr) {
 		t.Fatalf("set SS redirect = %q", loc)
 	}
 	html = getRoot()
-	if !strings.Contains(html, "<b>running</b>") || !strings.Contains(html, ssAddr) || !strings.Contains(html, "Stop Shadowsocks") {
-		t.Fatalf("after set SS, / missing running UI state")
+	if !strings.Contains(html, "<b>running</b>") || !strings.Contains(html, maskedSS) || !strings.Contains(html, "Stop Shadowsocks") {
+		t.Fatalf("after set SS, / missing running UI state with masked SS %q", maskedSS)
 	}
 	if strings.Contains(html, "live-secret") {
 		t.Fatalf("/ leaked Shadowsocks password in HTML!")
+	}
+	if strings.Contains(html, ssAddr) {
+		t.Fatalf("/ leaked Shadowsocks server address %q in HTML!", ssAddr)
+	}
+	if logsText := strings.Join(logs.Lines(), "\n"); strings.Contains(logsText, ssAddr) || !strings.Contains(logsText, maskedSS) {
+		t.Fatalf("logs should mask SS address with %q, got:\n%s", maskedSS, logsText)
 	}
 	if got := doTLS(builtinHost); got != "via-shadowsocks" {
 		t.Fatalf("after set SS, builtin forced host = %q, want via-shadowsocks", got)
@@ -518,8 +525,11 @@ func TestWebDynamicSSLifecycleAndForcedFallback(t *testing.T) {
 		t.Fatalf("stop SS redirect = %q", loc)
 	}
 	html = getRoot()
-	if !strings.Contains(html, "<b>stopped</b>") || !strings.Contains(html, ssAddr) || !strings.Contains(html, `value="start"`) {
-		t.Fatalf("after stop SS, / should retain stored link and show Start Shadowsocks")
+	if !strings.Contains(html, "<b>stopped</b>") || !strings.Contains(html, maskedSS) || !strings.Contains(html, `value="start"`) {
+		t.Fatalf("after stop SS, / should retain masked stored link %q and show Start Shadowsocks", maskedSS)
+	}
+	if strings.Contains(html, ssAddr) {
+		t.Fatalf("after stop SS, / leaked Shadowsocks server address %q in HTML!", ssAddr)
 	}
 	if got := doTLS(builtinHost); got != "via-direct-break" {
 		t.Fatalf("after stopping SS, traffic = %q, want via-direct-break", got)

@@ -186,6 +186,28 @@ func (c *ssReadBufferedConn) CloseWrite() error {
 	return nil
 }
 
+func redactDialError(err error, cfgAddr string) error {
+	if err == nil {
+		return nil
+	}
+	masked := redactProxyAddr(cfgAddr)
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Err != nil {
+		return &net.OpError{
+			Op:   opErr.Op,
+			Net:  opErr.Net,
+			Addr: maskedAddr(masked),
+			Err:  errors.New(strings.ReplaceAll(opErr.Err.Error(), cfgAddr, masked)),
+		}
+	}
+	return errors.New(strings.ReplaceAll(err.Error(), cfgAddr, masked))
+}
+
+type maskedAddr string
+
+func (m maskedAddr) Network() string { return "tcp" }
+func (m maskedAddr) String() string  { return string(m) }
+
 // dial establishes a Shadowsocks AEAD tunnel to targetAddr via go-shadowsocks2.
 func (cfg *shadowsocksConfig) dial(targetAddr string, timeout time.Duration) (net.Conn, error) {
 	tgt := sssocks.ParseAddr(targetAddr)
@@ -198,7 +220,7 @@ func (cfg *shadowsocksConfig) dial(targetAddr string, timeout time.Duration) (ne
 	}
 	raw, err := d.Dial("tcp", cfg.Addr)
 	if err != nil {
-		return nil, err
+		return nil, redactDialError(err, cfg.Addr)
 	}
 	setTCPNoDelay(raw)
 	buffered := &ssReadBufferedConn{
